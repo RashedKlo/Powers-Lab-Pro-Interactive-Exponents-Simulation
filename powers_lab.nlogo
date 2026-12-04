@@ -1,8 +1,9 @@
 ;; =====================================================================
-;;  مختبر الأسس  |  POWERS LAB  v4  "Living Screens"          NetLogo 6.4
+;;  مختبر الأسس  |  POWERS LAB  v5  "Nine Living Screens"          NetLogo 6.4
 ;;  University cinematic edition — every screen stays alive
 ;;
-;;  SCREENS   0 Opening → 1 Explore → 2 Compare → 3 Rules → 4 Summary
+;;  SCREENS   0 Opening → 1 Explore → 2 Compare → 3 Rules → 4 Sign Lab → 5 Mirror
+;;            → 6 Paper Folding → 7 Challenge → 8 Summary   (new in v5: 4-7)
 ;;  CONTROLS  Previous / Next / Play scene / Full presentation,
 ;;            Scenario selector, Speed selector, Effects switch.
 ;;
@@ -47,13 +48,17 @@ globals [
   pulse-phase breath-phase drift-phase
   finished-this-screen?
   idle-alive?
+  ;; v5
+  last-actor grp-now hop-x scan-t twin-t rocket-t moon-t paper-t ring-t sgn-base
 ]
 
 ;; breeds layered: first = bottom
 breed [ stars star ]
+breed [ comets comet ]
 breed [ backdrops backdrop ]
 breed [ navs nav ]
 breed [ marks mark ]
+breed [ actors actor ]
 breed [ ghosts ghost ]
 breed [ dots dot ]
 breed [ runners runner ]
@@ -62,6 +67,8 @@ breed [ sparks spark ]
 breed [ irises iris ]
 
 stars-own   [ ph vx vy base-size ]
+comets-own  [ cm-vx cm-vy ]
+actors-own  [ a-kind a-live? a-ph a-cx a-cy a-rad a-spd a-size a-aux a-grp a-id ]
 backdrops-own [ ph ]
 marks-own   [ b0 b1 l0 l1 base-y float-phase ]
 dots-own [
@@ -230,6 +237,10 @@ to-report screen-title
     "الاستكشاف: كيف يتصرّف الحشد مع القوة؟"
     "المقارنة: نموّ أسّي أم خطي أم تربيعي؟"
     "مختبر القواعد: ضرب القوى ذات القاعدة الواحدة"
+    "مختبر الإشارة: القاعدة السالبة تقلب اللون"
+    "المرآة: الأس الموجب والأس السالب متقابلان"
+    "من الواقع: كم طيّة لنصل إلى القمر؟"
+    "تحدّي الخلاصة: اختبر فهمك"
     "الخلاصة والتأمّل"
   ]
 end
@@ -249,7 +260,7 @@ to-report expr-big
 end
 
 to-report expr-line
-  if expr-override != "" or screen = 2 or screen = 4 [ report "" ]
+  if expr-override != "" or screen = 2 or screen >= 4 [ report "" ]
   if gen = 0 [ report "= 1" ]
   let one base-text
   let prod ifelse-value (gen <= 4)
@@ -290,6 +301,9 @@ to init
   set drift-phase 0
   set finished-this-screen? false
   set idle-alive? true
+  set grp-now 0
+  set hop-x -99
+  set sgn-base -1
   load-scenario
   reset-ticks
   scene-base
@@ -317,6 +331,8 @@ to clear-scene
   ask turtles with [ not member? self irises ] [ die ]
   ask patches [ set pcolor c-bg  set plabel "" ]
   set focus 0  set arena-t 0  set legend-dot 0  set ladder-mark 0  set badge 0  set ladder-sp 0
+  set scan-t 0  set twin-t 0  set rocket-t 0  set moon-t 0  set paper-t 0  set ring-t 0
+  set grp-now 0  set hop-x -99
   set expr-override ""
   set gen 0
   set finished-this-screen? false
@@ -329,12 +345,12 @@ to clear-crowd
 end
 
 to draw-nav
-  let names [ "المفهوم" "الاستكشاف" "المقارنة" "القواعد" "الخلاصة" ]
-  ask patches with [ pycor = 23 and pxcor >= -24 and pxcor <= 24 ] [
-    set pcolor ifelse-value (pxcor <= -24 + 12 * screen) [ [ 70 62 30 ] ] [ [ 20 28 52 ] ]
+  let names nav-names
+  ask patches with [ pycor = 23 and pxcor >= -35 and pxcor <= 35 ] [
+    set pcolor ifelse-value (pxcor <= nav-x screen) [ [ 70 62 30 ] ] [ [ 20 28 52 ] ]
   ]
-  foreach range 5 [ i ->
-    let x -24 + 12 * i
+  foreach range 9 [ i ->
+    let x nav-x i
     ask patch x 21 [
       set plabel item i names
       set plabel-color ifelse-value (i = screen) [ c-gold ] [ c-dim ]
@@ -398,7 +414,11 @@ to play-screen
   if screen = 1 [ play-explore ]
   if screen = 2 [ play-compare ]
   if screen = 3 [ play-rules ]
-  if screen = 4 [ play-summary ]
+  if screen = 4 [ play-sign ]
+  if screen = 5 [ play-mirror ]
+  if screen = 6 [ play-fold ]
+  if screen = 7 [ play-quiz ]
+  if screen = 8 [ play-summary ]
   set finished-this-screen? true
 end
 
@@ -447,7 +467,7 @@ to living-tick [ intensity ]
 
   ;; nav dots: current one breathes, others soft glow
   ask navs [
-    let active? (abs (xcor - (-24 + 12 * screen)) < 0.5)
+    let active? (abs (xcor - (nav-x screen)) < 0.5)
     ifelse active?
       [ set size 1.9 + 0.28 * sin (pulse-phase * 1.4)
         set color mix c-gold [ 255 255 220 ] (0.35 + 0.25 * sin (pulse-phase * 1.2)) ]
@@ -496,6 +516,9 @@ to living-tick [ intensity ]
       set size 3.6 * (1 + 0.08 * sin (bob-phase * 0.9))
     ]
   ]
+
+  ask actors [ act-live intensity ]
+  comet-step intensity
 
   step-fx
 end
@@ -551,6 +574,13 @@ to make-arena
       setxy 0 0
       set color (list 70 110 200 (90 - d * 16))
       set ph d
+    ]
+  ]
+  foreach range 3 [ j ->
+    make-actor "orbit" 0 0 0.9 c-gold "orb"
+    ask last-actor [
+      set a-ph (120 * j)
+      tune 22 1.0 19.5
     ]
   ]
   foreach range 15 [ i ->
@@ -1438,7 +1468,7 @@ end
 ;; ---------------------------------------------------------------------
 ;;  10. BUTTONS + CONTINUOUS IDLE LOOP
 ;; ---------------------------------------------------------------------
-to go-next if screen < 4 [ goto-screen (screen + 1) ] end
+to go-next if screen < 8 [ goto-screen (screen + 1) ] end
 to go-prev if screen > 0 [ goto-screen (screen - 1) ] end
 to replay-screen goto-screen screen end
 
@@ -1446,7 +1476,7 @@ to tour-go
   if tour-n < 0 [ set tour-n 0 ]
   goto-screen tour-n
   set tour-n tour-n + 1
-  if tour-n > 4 [ set tour-n -1  stop ]
+  if tour-n > 8 [ set tour-n -1  stop ]
   wait 0.55
 end
 
@@ -1470,6 +1500,644 @@ to play-custom [ nu de ex ]
   play-explore
   set busy? false
 end
+
+;; =====================================================================
+;;  11. v5 — THE ACTOR ENGINE
+;;  Small moving objects that live on every screen (orbiters, flowing
+;;  light, bouncing balls, falling stars, comets ...).
+;; =====================================================================
+to make-actor [ knd x y sz col shp ]
+  create-actors 1 [
+    set last-actor self
+    set a-kind knd
+    set a-live? false
+    set a-ph random 360
+    set a-cx x
+    set a-cy y
+    set a-rad 0
+    set a-spd 0
+    set a-size sz
+    set a-aux 0
+    set a-grp grp-now
+    set a-id 0
+    set shape shp
+    set size sz
+    set color col
+    set heading 0
+    setxy x y
+  ]
+end
+
+;; called by an actor: set its motion numbers and switch it on
+to tune [ rad spd aux ]
+  set a-rad rad
+  set a-spd spd
+  set a-aux aux
+  set a-live? true
+end
+
+to act-live [ f ]
+  if not a-live? [ stop ]
+  set a-ph a-ph + a-spd * f
+  if a-ph > 3600 [ set a-ph a-ph - 3600 ]
+  if a-kind = "orbit" [
+    setxy (a-cx + a-rad * (sin a-ph)) (a-cy + a-aux * (cos a-ph))
+    set size a-size * (1 + 0.25 * (sin (a-ph * 3)))
+  ]
+  if a-kind = "float" [
+    setxy a-cx (a-cy + a-rad * (sin a-ph))
+  ]
+  if a-kind = "breathe" [
+    set size a-size * (1 + a-aux * (sin a-ph))
+  ]
+  if a-kind = "flow" [
+    let fr ((a-ph mod 360) / 360)
+    setxy (a-cx + a-rad * fr) a-cy
+    set size a-size * (0.5 + 1.2 * (sin (180 * fr)))
+  ]
+  if a-kind = "sweep" [
+    setxy (a-rad * (sin a-ph)) a-cy
+  ]
+  if a-kind = "twin" [
+    if is-turtle? scan-t [ setxy (0 - [xcor] of scan-t) a-cy ]
+  ]
+  if a-kind = "hopper" [
+    let u (0.5 - 0.5 * (cos a-ph))
+    setxy (a-cx + a-rad * u) (a-cy + a-aux * (abs (sin (a-ph * 5))))
+    set hop-x xcor
+  ]
+  if a-kind = "coin" [
+    let nb ifelse-value ((abs (xcor - hop-x)) < 3) [ 1 ] [ 0 ]
+    set size a-size * (1 + 0.08 * (sin a-ph) + 0.22 * nb)
+  ]
+  if a-kind = "streak" [
+    let ny (ycor - a-aux * f)
+    if ny < (0 - 19.5) [ set ny 19.5 ]
+    setxy a-cx ny
+  ]
+end
+
+;; one comet at a time crosses the sky on every screen
+to comet-step [ f ]
+  if (count comets) < 1 and (random-float 100) < (0.6 * f) [
+    create-comets 1 [
+      set shape "circle"
+      setxy -35 (4 + random-float 15)
+      set size 0.9
+      set color (list 255 235 170 230)
+      set cm-vx (0.8 + random-float 0.5)
+      set cm-vy (0 - (0.15 + random-float 0.3))
+    ]
+  ]
+  ask comets [
+    let nx (xcor + cm-vx * f)
+    let ny (ycor + cm-vy * f)
+    ifelse nx > 35 or ny < (0 - 18)
+      [ die ]
+      [ setxy nx ny
+        hatch-ghosts 1 [
+          set shape "circle"
+          set size 0.6
+          set life 7
+          set life0 7
+          set color rgba c-gold 150
+        ]
+      ]
+  ]
+end
+
+to-report nav-x [ i ] report -32 + 8 * i end
+to-report nav-names
+  report [ "المفهوم" "استكشاف" "المقارنة" "القواعد" "الإشارة" "المرآة" "الورقة" "التحدي" "الخلاصة" ]
+end
+
+to go-jump
+  let i position jump-to nav-names
+  if i != false [ goto-screen i ]
+end
+
+;; flowing dots along the horizontal axis (screens 4 and 5)
+to axis-flow
+  foreach range 10 [ i ->
+    make-actor "flow" -34 0 0.8 (list 130 160 240 220) "circle"
+    ask last-actor [
+      set a-ph (36 * i)
+      tune 68 1.6 0
+    ]
+  ]
+end
+
+;; =====================================================================
+;;  12. SCREEN 4 — SIGN LAB  (negative bases flip the colour)
+;; =====================================================================
+to-report sign-x [ n ] report -28 + 7 * n end
+to-report sign-val [ n ] report sgn-base ^ n end
+to-report sign-y [ n ]
+  let v (sign-val n)
+  let sg ifelse-value (v < 0) [ -1 ] [ 1 ]
+  if (abs sgn-base) = 1 [ report sg * 6 ]
+  report sg * (1.5 + 10.5 * (ln (1 + (abs v))) / (ln 129))
+end
+to-report sign-size [ n ]
+  report ifelse-value ((abs sgn-base) = 1) [ 2.8 ] [ 1.8 + 0.28 * n ]
+end
+to-report sign-col-of [ n ]
+  report ifelse-value ((sign-val n) < 0) [ c-neg ] [ c-pos ]
+end
+
+to-report sign-text [ n ]
+  let one (word "(" (num-text sgn-base) ")")
+  if n = 0 [ report (word one (exp-text 0) " = 1") ]
+  let prod ifelse-value (n <= 4)
+    [ reduce [ [a b] -> (word a " × " b) ] (n-values n [ one ]) ]
+    [ (word one " × " one " × … × " one) ]
+  report (word one (exp-text n) " = " prod " = " (num-text (sign-val n)))
+end
+
+to-report sign-note [ n ]
+  if n = 0 [ report "لم نضرب شيئاً بعد، فالنتيجة 1 (موجبة)" ]
+  report ifelse-value ((sign-val n) < 0)
+    [ (word "عدد العوامل السالبة = " n " (فردي) ⟵ النتيجة سالبة (أحمر)") ]
+    [ (word "عدد العوامل السالبة = " n " (زوجي) ⟵ النتيجة موجبة (أزرق)") ]
+end
+
+to sign-stage
+  ask patches with [ pycor = 0 and abs pxcor <= 33 ] [ set pcolor [ 50 62 100 ] ]
+  ask patch -35 17 [ set plabel "موجب ↑"  set plabel-color c-pos ]
+  ask patch -35 -13 [ set plabel "سالب ↓"  set plabel-color c-neg ]
+  ask patch -35 -17 [ set plabel "الأس"  set plabel-color c-dim ]
+  foreach range 9 [ n ->
+    ask patch (sign-x n) -17 [ set plabel n  set plabel-color [ 120 135 175 ] ]
+  ]
+  axis-flow
+  make-actor "hopper" -28 0 1.8 c-gold "orb"
+  ask last-actor [
+    set a-ph 0
+    set a-cx -28
+    set a-cy 0.8
+    tune 56 0.9 2.4
+  ]
+end
+
+to sign-drop [ n ]
+  let pn max (list 0 (n - 1))
+  let px (sign-x pn)
+  let py ifelse-value (n = 0) [ 0 ] [ sign-y pn ]
+  let pc ifelse-value (n = 0) [ c-pos ] [ sign-col-of pn ]
+  let tx (sign-x n)
+  let ty (sign-y n)
+  let tc (sign-col-of n)
+  let sz (sign-size n)
+  set expr-override (sign-text n)
+  say (word "الأس " n) (sign-note n)
+  set grp-now 1
+  make-actor "coin" px py 0 pc "orb"
+  set grp-now 0
+  let coin last-actor
+  ask coin [ set a-size sz ]
+  if show-effects? [ ring-pulse px py 1 6 pc 12 ]
+  foreach (range 1 (frames + 1)) [ i ->
+    let t (i / frames)
+    let ez (ease-in-out t)
+    ask coin [
+      setxy (px + (tx - px) * ez) ((py + (ty - py) * ez) + 3.5 * (sin (180 * t)))
+      set size sz * (ease-back t) * (1 + 0.25 * (sin (180 * t)))
+      set color mix pc tc ez
+    ]
+    living-tick 0.7
+    display
+    wait 0.012
+  ]
+  ask coin [
+    setxy tx ty
+    set size sz
+    set color tc
+    set a-ph random 360
+    set a-spd 5
+    set a-live? true
+  ]
+  if n > 0 [
+    set grp-now 1
+    foreach range 5 [ j ->
+      let u ((j + 1) / 6)
+      make-actor "dash" (px + (tx - px) * u) (py + (ty - py) * u) 0.45 (list 120 140 190 160) "circle"
+    ]
+    set grp-now 0
+  ]
+  ask patch tx -19 [ set plabel (num-text (sign-val n))  set plabel-color tc ]
+  if show-effects? [ burst tx ty 6 tc 0.6 ]
+  living-wait 0.35
+end
+
+to sign-run [ nmax ]
+  foreach range (nmax + 1) [ n -> sign-drop n ]
+end
+
+to sign-clear
+  ask actors with [ a-grp = 1 ] [ set a-live? false ]
+  repeat 10 [
+    ask actors with [ a-grp = 1 ] [ set size size * 0.72 ]
+    living-tick 1
+    display
+    wait 0.02
+  ]
+  ask actors with [ a-grp = 1 ] [ die ]
+  ask patches with [ pycor = -19 ] [ set plabel "" ]
+end
+
+to play-sign
+  set narrate? false
+  sign-stage
+  set sgn-base -1
+  set expr-override "(−1)ⁿ : أزرق ↔ أحمر"
+  say "عندما تكون القاعدة سالبة تتبدّل الإشارة مع كل ضرب"
+      "نبدأ بالقاعدة (−1): كل ضربة جديدة تقلب القرص من أزرق إلى أحمر وبالعكس"
+  living-wait 1.4
+  sign-run 8
+  say "النمط واضح: أس زوجي ⟵ موجب (أزرق)، أس فردي ⟵ سالب (أحمر)"
+      "الإشارة تعتمد على عدد العوامل السالبة، وليس على حجم الأس"
+  if show-effects? [ firework -26 10 c-gold  firework 26 10 c-pos ]
+  living-wait 2.0
+  sign-clear
+  set sgn-base -2
+  set expr-override "(−2)ⁿ : الإشارة تتبدّل والحجم ينمو"
+  say "الآن القاعدة (−2): الإشارة تتبدّل لكن الحجم ينمو أيضاً"
+      "ارتفاع القرص يمثّل القيمة: فوق المحور موجب وتحته سالب"
+  living-wait 1.4
+  sign-run 7
+  say "(−2)ⁿ يتأرجح بين الموجب والسالب وهو يكبر باستمرار"
+      "الأرقام تكبر والإشارة تتبدّل: هذا كل ما تفعله القوة مع القاعدة السالبة"
+  if show-effects? [ firework -26 10 c-neg  firework 26 -10 c-pos ]
+  living-wait 2.4
+end
+
+;; =====================================================================
+;;  13. SCREEN 5 — MIRROR  (a^n  and  a^-n  are reflections)
+;; =====================================================================
+to-report mx [ n ] report 7 * n end
+to-report mh [ n ] report 3.3 * n end
+
+to-report mirror-val-text [ n ]
+  report ifelse-value (n >= 0) [ (word "" (2 ^ n)) ] [ (word "1/" (2 ^ (0 - n))) ]
+end
+
+to-report mirror-expr [ n ]
+  if n = 0 [ report "2⁰ = 1" ]
+  if n > 0 [ report (word "2" (exp-text n) " = " (2 ^ n)) ]
+  report (word "2" (exp-text n) " = 1 ÷ 2" (exp-text (0 - n)) " = 1/" (2 ^ (0 - n)))
+end
+
+to mirror-label [ n ]
+  ask patch (mx n) -19 [
+    set plabel (mirror-val-text n)
+    set plabel-color ifelse-value (n > 0) [ c-pos ] [ c-orange ]
+  ]
+end
+
+to mirror-stage
+  ask patches with [ pycor = 0 and abs pxcor <= 32 ] [ set pcolor [ 90 105 150 ] ]
+  foreach range 9 [ j ->
+    let n (j - 4)
+    ask patch (mx n) -17 [ set plabel (word "2" (exp-text n))  set plabel-color [ 120 135 175 ] ]
+  ]
+  ask patch -35 15 [ set plabel "ينمو ↑"  set plabel-color c-pos ]
+  ask patch 22 -13 [ set plabel "يتقلّص ↓"  set plabel-color c-orange ]
+  axis-flow
+  make-actor "breathe" 0 0 5 (list 255 215 70 200) "ring"
+  ask last-actor [ tune 0 4 0.12 ]
+  make-actor "sweep" 0 0 2.4 c-gold "orb"
+  set scan-t last-actor
+  ask scan-t [
+    set a-rad 28
+    set a-cy 0
+    set a-spd 1.1
+  ]
+  make-actor "twin" 0 0 2.4 c-green "orb"
+  set twin-t last-actor
+  ask twin-t [
+    set a-cy 0
+    set a-live? true
+  ]
+end
+
+to scan-to [ n ]
+  let xa [xcor] of scan-t
+  let xb (mx n)
+  foreach range 14 [ f ->
+    let t (ease-in-out ((f + 1) / 14))
+    ask scan-t [ setxy (xa + (xb - xa) * t) a-cy ]
+    living-tick 0.6
+    display
+    wait 0.012
+  ]
+end
+
+to grow-bar [ n ]
+  let bx (mx n)
+  let target (mh n)
+  let col ifelse-value (n > 0) [ c-pos ] [ c-orange ]
+  foreach range 16 [ f ->
+    let t (ease-out ((f + 1) / 16))
+    let h (t * target)
+    ask patches with [ abs (pxcor - bx) <= 2 and pycor != 0 ] [
+      if (h > 0 and pycor > 0 and pycor <= h) or (h < 0 and pycor < 0 and pycor >= h) [
+        set pcolor mix col [ 255 255 255 ] (0.35 * (abs pycor) / 14)
+      ]
+    ]
+    living-tick 0.6
+    display
+    wait 0.012
+  ]
+  if show-effects? [ ring-pulse bx target 1 7 col 12 ]
+end
+
+to play-mirror
+  set narrate? false
+  mirror-stage
+  set expr-override "2ⁿ  ↔  2⁻ⁿ"
+  say "المرآة: الأس الموجب والأس السالب وجهان لعملة واحدة"
+      "المحور في الوسط هو 2⁰ = 1 — فوقه ينمو العدد وتحته يتقلّص"
+  living-wait 1.4
+  ask patch 0 -19 [ set plabel "1"  set plabel-color c-gold ]
+  foreach range 4 [ j ->
+    let n (j + 1)
+    scan-to n
+    set expr-override (mirror-expr n)
+    say (word "الأس +" n ": نضرب 2 في نفسها " n " مرات") "كل خطوة إلى اليمين تضاعف الارتفاع"
+    grow-bar n
+    mirror-label n
+  ]
+  scan-to 0
+  living-wait 0.5
+  foreach range 4 [ j ->
+    let n (0 - (j + 1))
+    scan-to n
+    set expr-override (mirror-expr n)
+    say (word "الأس " n ": المقلوب") "كل خطوة إلى اليسار تقسم الارتفاع على 2 فيتقلّص العدد"
+    grow-bar n
+    mirror-label n
+  ]
+  scan-to 0
+  living-wait 0.6
+  say "الأس الموجب والسالب متقابلان: حاصل ضربهما 1"
+      "انظر إلى القرصين: يتحرّكان معاً كصورة في مرآة"
+  foreach range 4 [ j ->
+    let kk (j + 1)
+    scan-to kk
+    set expr-override (word "2" (exp-text kk) " × 2" (exp-text (0 - kk)) " = 2" (exp-text 0) " = 1")
+    if show-effects? [
+      ring-pulse (mx kk) (mh kk) 1 8 c-gold 14
+      ring-pulse (mx (0 - kk)) (mh (0 - kk)) 1 8 c-gold 14
+    ]
+    living-wait 0.7
+  ]
+  scan-to 0
+  ask scan-t [ set a-ph 0  set a-live? true ]
+  set expr-override "aⁿ × a⁻ⁿ = 1"
+  say "a⁻ⁿ هو مقلوب aⁿ دائماً"
+      "القرصان يتبادلان الحركة بلا توقف: لكل قوة موجبة صورة سالبة في المرآة"
+  if show-effects? [ firework -22 8 c-orange  firework 22 8 c-pos ]
+  living-wait 2.6
+end
+
+;; =====================================================================
+;;  14. SCREEN 6 — PAPER FOLDING  (exponential growth in the real world)
+;; =====================================================================
+to-report fold-m [ n ] report 0.0001 * (2 ^ n) end
+to-report fold-y [ m ] report -16 + ((log m 10) + 4) * 33 / 12.6 end
+to-report fold-reach [ m ] report ceiling ((ln (m / 0.0001)) / (ln 2)) end
+
+to-report len-text [ m ]
+  if m < 0.01 [ report (word (precision (m * 1000) 1) " مم") ]
+  if m < 1 [ report (word (precision (m * 100) 1) " سم") ]
+  if m < 1000 [ report (word (precision m 1) " م") ]
+  if m < 1000000 [ report (word (precision (m / 1000) 1) " كم") ]
+  report (word (round (m / 1000)) " كم")
+end
+
+to-report milestones
+  report [
+    [ "ورقة (٠٫١ مم)" 0.0001 ]
+    [ "عرض إصبع" 0.01 ]
+    [ "طول إنسان" 1.7 ]
+    [ "برج خليفة" 828 ]
+    [ "قمة إيفرست" 8849 ]
+    [ "محطة الفضاء" 400000 ]
+    [ "القمر" 384400000 ]
+  ]
+end
+
+to fold-stage
+  foreach range (length milestones) [ j ->
+    let ms (item j milestones)
+    let yy round (fold-y (item 1 ms))
+    ask patches with [ pycor = yy and pxcor >= -23 and pxcor <= 22 ] [ set pcolor [ 30 40 70 ] ]
+    ask patch -35 yy [ set plabel (item 0 ms)  set plabel-color c-dim ]
+  ]
+  ask patch 25 12 [ set plabel "عدد الطيّات"  set plabel-color c-dim ]
+  ask patch 25 8 [ set plabel "0"  set plabel-color white ]
+  ask patch 25 3 [ set plabel "السماكة"  set plabel-color c-dim ]
+  ask patch 25 -1 [ set plabel "٠٫١ مم"  set plabel-color c-gold ]
+  foreach range 22 [ i ->
+    make-actor "streak" (random-float 68 - 34) (random-float 38 - 19) (0.2 + random-float 0.3) (list 150 180 255 140) "circle"
+    ask last-actor [
+      set a-aux (0.1 + random-float 0.3)
+      set a-live? true
+    ]
+  ]
+  make-actor "breathe" 12 16 4.5 (list 200 205 225 255) "orb"
+  set moon-t last-actor
+  ask moon-t [ tune 0 3 0.05 ]
+  make-actor "rocket" 0 (fold-y 0.0001) 3 c-gold "default"
+  set rocket-t last-actor
+  make-actor "none" 28 15 4 (list 235 235 245 255) "square"
+  set paper-t last-actor
+end
+
+to fold-hit [ j n ]
+  let ms (item j milestones)
+  let yy round (fold-y (item 1 ms))
+  ask patches with [ pycor = yy and pxcor >= -23 and pxcor <= 22 ] [ set pcolor [ 120 100 40 ] ]
+  ask patch -35 yy [ set plabel-color c-gold ]
+  say (word "تجاوزنا " (item 0 ms) " بعد " n " طيّة فقط!")
+      (word "السماكة الآن " (len-text (fold-m n)))
+  if show-effects? [
+    ring-pulse 0 (fold-y (fold-m n)) 2 14 c-gold 16
+    let fx ifelse-value ((j mod 2) = 0) [ -14 ] [ 14 ]
+    firework fx (min (list 16 (fold-y (fold-m n)))) c-gold
+  ]
+  living-wait 0.7
+end
+
+to fold-step [ n ]
+  let m1 (fold-m n)
+  let ytop (fold-y m1)
+  let ybot [ycor] of rocket-t
+  set expr-override (word "٠٫١ مم × 2" (exp-text n) " = " (len-text m1))
+  ask patch 25 8 [ set plabel n  set plabel-color white ]
+  ask patch 25 -1 [ set plabel (len-text m1)  set plabel-color c-gold ]
+  foreach range 6 [ f ->
+    let t ((f + 1) / 6)
+    ask rocket-t [
+      setxy 0 (ybot + (ytop - ybot) * (ease-out t))
+      hatch-ghosts 1 [
+        set shape "circle"
+        set size 1.1
+        set life 6
+        set life0 6
+        set color rgba c-gold 150
+      ]
+    ]
+    ask paper-t [ set size 4 * (1 - 0.35 * (sin (180 * t))) ]
+    living-tick 0.8
+    display
+    wait 0.008
+  ]
+  foreach range (length milestones) [ j ->
+    if j > 0 and n = (fold-reach (item 1 (item j milestones))) [ fold-hit j n ]
+  ]
+end
+
+to play-fold
+  set narrate? false
+  fold-stage
+  set expr-override "كم طيّة نحتاج لنصل إلى القمر؟"
+  say "تجربة من الواقع: اطوِ ورقة سماكتها ٠٫١ مم على نفسها"
+      "كل طيّة تضاعف السماكة، أي نضرب في 2: السماكة = ٠٫١ مم × 2ⁿ"
+  living-wait 1.5
+  foreach range 42 [ j -> fold-step (j + 1) ]
+  ask rocket-t [
+    set a-kind "float"
+    set a-cx 0
+    set a-cy ycor
+    set a-ph 0
+    tune 0.35 4 0
+  ]
+  set expr-override "٠٫١ مم × 2⁴² ≈ ٤٣٩٨٠٥ كم"
+  say "ورقة بسماكة ٠٫١ مم تصل إلى القمر بعد ٤٢ طيّة فقط!"
+      "هذه قوة النمو الأسّي: 2⁴² ≈ ٤٫٤ تريليون مرّة"
+  if show-effects? [
+    ring-pulse 0 (ycor-of-rocket) 3 20 c-gold 20
+    firework -20 14 c-gold
+    firework 20 14 c-pos
+  ]
+  living-wait 3.0
+end
+
+to-report ycor-of-rocket
+  report [ycor] of rocket-t
+end
+
+;; =====================================================================
+;;  15. SCREEN 7 — CHALLENGE  (timed questions with common mistakes)
+;; =====================================================================
+to-report quiz-data
+  report [
+    [ "(−2)⁵ = ؟"   "−32"  "−10"  "32"   "خمسة عوامل سالبة: فردي ⟵ النتيجة سالبة"  "(−2)⁵ = −32" ]
+    [ "3⁻² = ؟"     "1/9"  "−6"   "9"    "الأس السالب يعني المقلوب: 1 ÷ 3² = 1/9"  "3⁻² = 1/9" ]
+    [ "(1/2)⁴ = ؟" "1/16" "2"    "1/8"  "نضرب 1/2 في نفسها 4 مرات = 1/16"  "(1/2)⁴ = 1/16" ]
+  ]
+end
+
+to quiz-ambient
+  let cols (list c-pos c-neg c-gold c-green c-orange [ 190 120 255 ])
+  foreach range 6 [ j ->
+    make-actor "orbit" 0 1 1.3 (item j cols) "orb"
+    ask last-actor [
+      set a-ph (60 * j)
+      tune 31 0.9 16
+    ]
+  ]
+end
+
+to quiz-round [ rd idx ]
+  let ans (item 1 rd)
+  let opts shuffle (list (item 1 rd) (item 2 rd) (item 3 rd))
+  let ci position ans opts
+  let letters [ "أ" "ب" "ج" ]
+  let opt-line (word "أ) " (item 0 opts) "      ب) " (item 1 opts) "      ج) " (item 2 opts))
+  set expr-override (item 0 rd)
+  say (word "السؤال " (idx + 1) " من 3: ما الناتج؟") opt-line
+  set grp-now 9
+  foreach range 3 [ j ->
+    make-actor "float" (-18 + 18 * j) -7 5.6 c-dim "orb"
+    ask last-actor [
+      set label (word (item j letters) ") " (item j opts))
+      set label-color white
+      set a-id j
+      set a-ph (90 * j)
+      tune 0.5 4 0
+    ]
+  ]
+  make-actor "breathe" 0 9 22 (list 255 215 70 200) "ring"
+  set ring-t last-actor
+  make-actor "breathe" 0 9 5 c-gold "orb"
+  ask last-actor [ tune 0 8 0.2 ]
+  set grp-now 0
+  foreach range 84 [ fr ->
+    if (fr mod 28) = 0 [
+      say (word "الوقت المتبقي: " (3 - floor (fr / 28))) opt-line
+      if show-effects? [ ring-pulse 0 9 3 14 c-gold 14 ]
+    ]
+    ask ring-t [ set size (22 - 14 * (fr / 83)) ]
+    living-tick 1
+    display
+    wait 0.03
+  ]
+  say (word "الإجابة الصحيحة: " (item ci letters) ") " ans) (item 4 rd)
+  set expr-override (item 5 rd)
+  ask actors with [ a-grp = 9 and a-kind = "float" ] [
+    ifelse a-id = ci
+      [ set color c-green  set size 7.5 ]
+      [ set color (list 80 70 90 200)  set size 4 ]
+  ]
+  set grp-now 9
+  foreach range 3 [ j ->
+    ifelse j = ci [
+      make-actor "breathe" (-18 + 18 * j) -7 4 (list 255 255 255 255) "check"
+      ask last-actor [ tune 0 6 0.15 ]
+      if show-effects? [
+        firework (-18 + 18 * j) -7 c-green
+        ring-pulse (-18 + 18 * j) -7 4 14 c-green 16
+      ]
+    ] [
+      make-actor "breathe" (-18 + 18 * j) -7 3 c-neg "x"
+      ask last-actor [ tune 0 3 0.08 ]
+    ]
+  ]
+  set grp-now 0
+  living-wait 2.6
+  ask actors with [ a-grp = 9 ] [ set a-live? false ]
+  repeat 10 [
+    ask actors with [ a-grp = 9 ] [ set size size * 0.7 ]
+    living-tick 1
+    display
+    wait 0.02
+  ]
+  ask actors with [ a-grp = 9 ] [ die ]
+  set ring-t 0
+end
+
+to play-quiz
+  set narrate? false
+  quiz-ambient
+  set expr-override "تحدّي الخلاصة"
+  say "تحدّي الخلاصة: هل تستطيع الإجابة قبل انتهاء الوقت؟"
+      "ثلاثة أسئلة — انتبه: الخيارات تحوي أخطاء شائعة"
+  living-wait 1.8
+  foreach range 3 [ j -> quiz-round (item j quiz-data) j ]
+  set expr-override "أحسنت!"
+  say "انتهى التحدّي — راجع إجاباتك"
+      "الأس الموجب ضرب متكرر، والسالب مقلوب، والإشارة تتبع عدد العوامل السالبة"
+  if show-effects? [
+    repeat 6 [
+      firework (random-float 56 - 28) (random-float 20 - 4) (one-of (list c-pos c-neg c-gold c-green))
+      living-wait 0.3
+    ]
+  ]
+  living-wait 1.8
+end
+
 @#$#@#$#@
 GRAPHICS-WINDOW
 8
@@ -1568,7 +2236,7 @@ TEXTBOX
 36
 840
 70
-رحلة بصرية حيّة في خمس شاشات — كل عنصر يؤدي وظيفته باستمرار
+رحلة بصرية حيّة في تسع شاشات — في كل شاشة عناصر تتحرّك باستمرار
 9
 5.0
 1
@@ -1738,40 +2406,56 @@ k = عدد العملاء الحقيقيين الذين تمثّلهم كل نق
 9
 5.0
 1
+
+CHOOSER
+8
+596
+330
+641
+الانتقال إلى شاشة
+jump-to
+"المفهوم" "استكشاف" "المقارنة" "القواعد" "الإشارة" "المرآة" "الورقة" "التحدي" "الخلاصة"
+0
+
+BUTTON
+340
+596
+665
+641
+اذهب ◀
+go-jump
+NIL
+1
+T
+OBSERVER
+NIL
+NIL
+NIL
+NIL
+1
 @#$#@#$#@
-## مختبر الأسس v4 — شاشات حيّة
+## مختبر الأسس v5 — تسع شاشات حيّة
 
 **الفكرة المركزية:** aⁿ تعني ضرب القاعدة a في نفسها n مرة (وليس a × n).
 الأس السالب = المقلوب، الأس صفر = 1، و aᵐ × aⁿ = aᵐ⁺ⁿ.
 
-## الشاشات الخمس وما يفعله كل عنصر
+## الشاشات التسع وما يتحرّك في كل واحدة
 
-0. **الافتتاح**  
-   النجوم تتلألأ وتتحرك ببطء، الحلبة تتنفس، والنقاط تدور في حركة سينمائية في النهاية. الفكرة تُروى بالحركة نفسها.
+0. **المفهوم** — انقسام الحشد ثم دوران سينمائي، نجوم تتلألأ، أقمار صغيرة تدور حول الحلبة.
+1. **الاستكشاف** — أجيال تنقسم أو تتلاشى، والنقاط تتنفّس وتدور بعد الانتهاء.
+2. **المقارنة** — سباق ثلاثة عدّائين (أسّي / خطي / تربيعي) ثم أعمدة ✓ و ✗.
+3. **القواعد** — مرحلتان ثم تجمّع العائلات: aᵐ × aⁿ = aᵐ⁺ⁿ.
+4. **الإشارة (جديدة)** — كرة ذهبية ترتدّ على المحور، وأقراص (−1)ⁿ و (−2)ⁿ تقفز وتقلب لونها بين أزرق وأحمر.
+5. **المرآة (جديدة)** — أعمدة 2ⁿ فوق المحور و 2⁻ⁿ تحته، وقرصان يتحرّكان كصورة في مرآة، وضوء يجري على المحور.
+6. **الورقة (جديدة)** — صاروخ يصعد مع كل طيّة (٠٫١ مم × 2ⁿ) حتى القمر، نجوم تتساقط، ومعالم تُضاء.
+7. **التحدّي (جديدة)** — عدّاد دائري يتقلّص، ثلاثة خيارات تطفو، ✓ و ✗ مع ألعاب نارية.
+8. **الخلاصة** — بطاقات القواعد الأربع مع ألعاب نارية.
 
-1. **الاستكشاف**  
-   بعد انتهاء الأجيال تبقى النقاط على قيد الحياة: تنفّس لطيف ومدار صغير حول موقعها. سلّم الأجيال وشارة الإشارة يتذبذبان برفق. الحلبة والنجوم لا تتوقفان أبداً.
-
-2. **المقارنة**  
-   العدّاؤون يرتفعون وينخفضون قليلاً بعد انتهاء السباق، المسارات والنجوم تبقى حيّة، ثم الأعمدة تنمو بحركة سلسة وتظهر علامات ✓ و ✗ مع ألعاب نارية خفيفة.
-
-3. **مختبر القواعد**  
-   نفس حياة الحشد بعد الانتهاء، بالإضافة إلى تجمّع العائلات في النهاية. كل عنصر (الإطار الذهبي، الحلقات، النقاط) يستمر في حركته الدقيقة.
-
-4. **الخلاصة**  
-   بطاقات المعادلات تظهر تباعاً مع حلقات وألعاب نارية متكررة، والنجوم والحركة الخلفية لا تنقطع.
-
-## التحكم النظيف
-- السابق / التالي  
-- تشغيل المشهد  
-- العرض الكامل (رحلة تلقائية)  
-- نبض الحياة (forever يحافظ على الحركة بعد انتهاء المشهد)  
-- السيناريو · السرعة · المؤثرات
+## أدوات التحكّم
+السابق / التالي · تشغيل المشهد · العرض الكامل · نبض الحياة · الانتقال المباشر إلى أي شاشة · السيناريو · السرعة · المؤثرات
 
 ## قيم مخصّصة
-من نافذة الأوامر:  
-`play-custom 3 2 4`  
-لتشغيل الاستكشاف بالقاعدة 3/2 والأس 4.
+من نافذة الأوامر: `play-custom 3 2 4` لتشغيل الاستكشاف بالقاعدة 3/2 والأس 4.
 
 ## ملاحظة تقنية
 إذا ظهرت مربعات بدل الأسس العلوية غيّر `use-sup?` إلى `false` في إجراء `init`.
@@ -1817,6 +2501,11 @@ check
 false
 0
 Polygon -7500403 true true 30 165 75 120 120 165 225 45 270 90 120 255
+
+square
+false
+0
+Rectangle -7500403 true true 30 30 270 270
 @#$#@#$#@
 NetLogo 6.4.0
 @#$#@#$#@
