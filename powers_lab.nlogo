@@ -1,100 +1,95 @@
 ;; =====================================================================
-;;  مختبر الأسس  |  POWERS LAB PRO  v2          (NetLogo 6.4)
-;;  Grade 8 Algebra - integer powers of a rational number  a^n
+;;  مختبر الأسس  |  POWERS LAB  v4  "Living Screens"          NetLogo 6.4
+;;  University cinematic edition — every screen stays alive
 ;;
-;;  THE BIG IDEA:  a^n  =  multiply the base a by ITSELF n times
-;;     * positive n  -> every agent SPLITS into |a| new agents
-;;     * negative n  -> the crowd SHRINKS to the reciprocal (agents fade)
-;;     * negative base -> the sign flips every generation (blue / red)
+;;  SCREENS   0 Opening → 1 Explore → 2 Compare → 3 Rules → 4 Summary
+;;  CONTROLS  Previous / Next / Play scene / Full presentation,
+;;            Scenario selector, Speed selector, Effects switch.
+;;
+;;  THE MATHEMATICAL IDEA
+;;     a^n  = multiply the base a by ITSELF n times (not a × n)
+;;     a^-n = 1 / a^n  (the crowd shrinks to the reciprocal)
+;;     a^0  = 1        (nothing multiplied yet)
+;;     a^m × a^n = a^(m+n)     sign of a^n = sign(a)^n
+;;
+;;  DESIGN PHILOSOPHY (v4)
+;;     Every visual element has a continuous or staged job.
+;;     After the main computation finishes the world does not freeze:
+;;       – stars drift and breathe
+;;       – arena and rings pulse slowly
+;;       – crowd keeps a gentle living motion (breath + micro-orbit)
+;;       – HUD elements float, scale, and pulse
+;;       – captions and equations ease into place
+;;     Transitions remain cinematic (iris wipe).
 ;;
 ;;  HOW THE CODE IS ORGANISED
-;;     1. globals, breeds, colours        4. setup
-;;     2. small helper reporters          5. one generation (plan -> animate)
-;;     3. text reporters (monitors)       6. effects, race mode, plots
-;;
-;;  ANIMATION TRICK: every dot stores a START state (x0 y0 s0 c0) and an
-;;  END state (x1 y1 s1 c1).  Each frame we blend between them with an
-;;  "easing" curve, so everything moves smoothly instead of jumping.
+;;     1 globals, breeds, colours & easing
+;;     2 scenarios & maths helpers
+;;     3 text reporters (monitors)
+;;     4 start-up, navigation, transitions
+;;     5 continuous living animation (the heart of v4)
+;;     6 the crowd engine (fission / decay)
+;;     7 effects (rings, sparks, fireworks, trails)
+;;     8 the five screens
+;;     9 race + comparison bars
+;;    10 buttons
 ;; =====================================================================
 
 globals [
-  gen            ;; current generation (0, 1, 2, ...)
-  k              ;; how many REAL agents one drawn dot stands for
-  max-visible    ;; most dots we ever draw (keeps school PCs fast)
-  pos?           ;; true = current result is positive
-  ok?            ;; false when the chosen numbers are not allowed
-  race-max       ;; biggest number in the race (for the scale)
-  arena-r        ;; radius of the round arena that holds the crowd
-  frames         ;; animation frames per generation
-  dot-size       ;; size of one dot (smaller when the crowd is bigger)
-  focus          ;; ring that circles "what is left" in decay
-  f0 f1          ;; focus-ring size: start and end of the tween
-  arena-t        ;; the big disc behind the crowd
-  arena-c0       ;; arena colour: start and end of the tween
-  arena-c1
-  legend-dot     ;; small legend dot (shows what one dot stands for)
-  cap-a cap-b    ;; the two caption lines under the world
-  use-sup?       ;; true = show exponents as superscripts  (2³)
+  screen ready? busy? tour-n quiet? narrate? use-sup?
+  num den exponent m-exp n-exp
+  gen-delay frames
+  gen k max-visible pos? prev-pos? race-max arena-r dot-size
+  focus f0 f1 arena-t arena-c0 arena-c1
+  legend-dot badge ladder-mark ladder-sp
+  cap-a cap-b expr-override
+  ;; living-animation state
+  pulse-phase breath-phase drift-phase
+  finished-this-screen?
+  idle-alive?
 ]
 
-;; breeds are drawn in this order: first = at the bottom
+;; breeds layered: first = bottom
+breed [ stars star ]
 breed [ backdrops backdrop ]
-breed [ legends legend ]
-breed [ ghosts ghost ]        ;; short fading trail dots
-breed [ dots dot ]            ;; THE CROWD
-breed [ rings ring ]          ;; expanding "pulse" rings
-breed [ sparks spark ]        ;; little particles
-breed [ runners runner ]      ;; growth-race runners
+breed [ navs nav ]
+breed [ marks mark ]
+breed [ ghosts ghost ]
+breed [ dots dot ]
+breed [ runners runner ]
+breed [ rings ring ]
+breed [ sparks spark ]
+breed [ irises iris ]
 
+stars-own   [ ph vx vy base-size ]
+backdrops-own [ ph ]
+marks-own   [ b0 b1 l0 l1 base-y float-phase ]
 dots-own [
-  alive?       ;; coloured (still counted) or faded (removed)
-  rnk          ;; 0 = nearest the centre; the centre survives longest
-  fam          ;; rules lab: who-number of its stage-1 ancestor
-  x0 y0 x1 y1  ;; position: start and end
-  s0 s1        ;; size: start and end
-  c0 c1        ;; colour (RGBA): start and end
-  pop?         ;; newborn: slides out of its parent with a springy pop
-  pulse?       ;; parent: size pulse while its children are born
-  fading?      ;; being removed this generation
-  trail?       ;; leaves a short trail this generation
-  still?       ;; nothing to animate for this dot
-  dly          ;; random start delay (0 - 0.4) so it feels organic
-  pushx pushy  ;; used while spreading the crowd out
+  alive? rnk fam x0 y0 x1 y1 s0 s1 c0 c1
+  pop? pulse? fading? trail? still? dly pushx pushy
+  home-x home-y angle orbit-r breath-off
 ]
 ghosts-own  [ life life0 ]
-sparks-own  [ life life0 vel cc ]
+sparks-own  [ life life0 spx spy cc grav ]
 rings-own   [ life life0 s-a s-b cc perm? ]
-runners-own [ lane rcol x0 x1 ]
+runners-own [ lane rcol x0 x1 base-y bob-phase ]
 
 ;; ---------------------------------------------------------------------
-;;  1. NAMES, COLOURS, EASING
+;;  1. COLOURS & EASING
 ;; ---------------------------------------------------------------------
-to-report m-fission report "انشطار وتلاشي" end
-to-report m-race    report "سباق النمو"   end
-to-report m-rules   report "مختبر القواعد" end
-
-to-report plot-g report "نمو القيمة" end
-to-report pen-e  report "أسّي aⁿ" end
-to-report pen-l  report "خطي a×n" end
-to-report pen-q  report "تربيعي n²" end
-to-report plot-b report "قارن: الصحيح والأخطاء" end
-to-report pen-b0 report "✓ aⁿ" end
-to-report pen-b1 report "✗ a×n" end
-to-report pen-b2 report "✗ nᵃ" end
-
-to-report c-pos   report [  40 130 255 ] end   ;; blue  = positive
-to-report c-neg   report [ 240  70  60 ] end   ;; red   = negative
-to-report c-gold  report [ 255 215  70 ] end   ;; newborn flash
-to-report c-grey  report [ 150 155 168 ] end   ;; removed
-to-report c-bg    report [  11  16  32 ] end
-to-report c-arena report [  19  28  54 ] end
-to-report c-rim   report [  70 110 200 ] end
-to-report c-lane  report [  20  28  52 ] end
+to-report c-pos    report [  40 130 255 ] end
+to-report c-neg    report [ 240  70  60 ] end
+to-report c-gold   report [ 255 215  70 ] end
+to-report c-grey   report [ 150 155 168 ] end
+to-report c-green  report [  60 200 120 ] end
+to-report c-orange report [ 255 160  40 ] end
+to-report c-bg     report [  10  15  30 ] end
+to-report c-arena  report [  19  28  54 ] end
+to-report c-lane   report [  20  28  52 ] end
+to-report c-dim    report [  90 105 140 ] end
 
 to-report rgba [ c a ] report (list (item 0 c) (item 1 c) (item 2 c) a) end
-to-report mix [ c1a c2a t ]
-  report (map [ [u v] -> u + (v - u) * t ] c1a c2a)
-end
+to-report mix [ c1a c2a t ] report (map [ [u v] -> u + (v - u) * t ] c1a c2a) end
 to-report sign-col [ p ] report ifelse-value p [ c-pos ] [ c-neg ] end
 to-report alive-col report rgba (sign-col pos?) 235 end
 to-report dead-col  report rgba c-grey 55 end
@@ -103,37 +98,54 @@ to-report ease-out [ t ] report 1 - (1 - t) ^ 3 end
 to-report ease-in-out [ t ]
   report ifelse-value (t < 0.5) [ 4 * t * t * t ] [ 1 - ((2 - 2 * t) ^ 3) / 2 ]
 end
-to-report ease-back [ t ]            ;; overshoots a little = the "pop"
+to-report ease-back [ t ]
   report 1 + 2.70158 * ((t - 1) ^ 3) + 1.70158 * ((t - 1) ^ 2)
 end
 
 ;; ---------------------------------------------------------------------
-;;  2. MATH HELPERS
+;;  2. SCENARIOS & MATHS
 ;; ---------------------------------------------------------------------
-to-report a-val report num / den end
-
-to-report eff-exp                      ;; the exponent we are really using
-  report ifelse-value (mode = m-rules) [ m-exp + n-exp ] [ exponent ]
+to-report scenario-names
+  report [ "2⁵" "(2/5)²" "(−3)⁴" "(−2)⁵" "5⁰" "3⁻²" "(−2)⁻³" "(3/2)³" "(1/2)⁴" "(−1)⁷" "6⁶  (تكبير)" ]
+end
+to-report scenario-data
+  report [ [2 1 5 2 3] [2 5 2 1 1] [-3 1 4 2 2] [-2 1 5 2 3] [5 1 0 1 2]
+           [3 1 -2 2 1] [-2 1 -3 1 2] [3 2 3 1 2] [1 2 4 2 2] [-1 1 7 3 4] [6 1 6 3 3] ]
 end
 
-;; |a|^n is built as  (p/q)^g :  for n<0 we use the reciprocal (den/|num|)
+to load-scenario
+  let i position scenario scenario-names
+  if i = false [ set i 0 ]
+  let d item i scenario-data
+  use-base (item 0 d) (item 1 d) (item 2 d) (item 3 d) (item 4 d)
+  apply-speed
+end
+to use-base [ nu de ex m nn ]
+  set num nu  set den de  set exponent ex  set m-exp m  set n-exp nn
+end
+to apply-speed
+  set gen-delay ifelse-value (speed = "هادئ") [ 1.05 ]
+    [ ifelse-value (speed = "عادي") [ 0.62 ] [ 0.32 ] ]
+end
+
+to-report a-val report num / den end
+to-report rules? report screen = 3 end
+to-report eff-exp report ifelse-value rules? [ m-exp + n-exp ] [ exponent ] end
+
 to-report p-val report ifelse-value (eff-exp >= 0) [ abs num ] [ den ] end
 to-report q-val report ifelse-value (eff-exp >= 0) [ den ] [ abs num ] end
 to-report ratio report p-val / q-val end
 to-report shrinking? report p-val < q-val end
 
-;; how many real agents exist at generation g
 to-report pool-at [ g ]
   report ifelse-value shrinking? [ q-val ^ (abs eff-exp) ] [ p-val ^ g ]
 end
-;; ... and how many of them are still coloured (not removed)
 to-report colored-at [ g ]
   report ifelse-value shrinking?
     [ (p-val ^ g) * (q-val ^ ((abs eff-exp) - g)) ]
     [ p-val ^ g ]
 end
 
-;; SCALING: we never draw more than max-visible dots.  k = pool / drawn
 to-report drawn-count [ g ] report max (list 1 (min (list (pool-at g) max-visible))) end
 to-report scale-k [ g ] report (pool-at g) / (drawn-count g) end
 to-report colored-dots [ g ]
@@ -142,54 +154,41 @@ to-report colored-dots [ g ]
   if (colored-at g) > 0 and tc = 0 [ set tc 1 ]
   report min (list tc tt)
 end
+to-report size-for [ n ] report max (list 0.85 (min (list 5.5 (1.45 * arena-r / sqrt n)))) end
 
-;; size of one dot: big when few, small when many
-to-report size-for [ n ]
-  report max (list 0.85 (min (list 5.5 (1.45 * arena-r / sqrt n))))
-end
-
-to-report finished?
-  report ifelse-value (mode = m-race) [ gen >= race-n ] [ gen >= abs eff-exp ]
-end
+to-report finished? report ifelse-value (screen = 2) [ gen >= race-n ] [ gen >= abs eff-exp ] end
 to-report race-n report max (list 1 (abs exponent)) end
-to-report rules? report mode = m-rules end
-
 to-report lane-val [ l g ]
   let a abs a-val
-  if l = "exp"  [ report a ^ g ]
-  if l = "lin"  [ report a * g ]
+  if l = "exp" [ report a ^ g ]
+  if l = "lin" [ report a * g ]
   report g * g
 end
-
-to-report x-pos [ v ]
-  let frac ifelse-value log-scale?
-    [ (ln (1 + v)) / (ln (1 + race-max)) ]
-    [ v / race-max ]
-  report -23.5 + frac * 43
+to-report safe-pow [ bs ex ] report ifelse-value (defined-pow? bs ex) [ bs ^ ex ] [ 0 ] end
+to-report defined-pow? [ bs ex ]
+  let good true
+  carefully [ let r bs ^ ex ] [ set good false ]
+  report good
 end
 
 ;; ---------------------------------------------------------------------
-;;  3. TEXT FOR THE MONITORS  (pure maths stays left-to-right)
+;;  3. TEXT FOR THE MONITORS
 ;; ---------------------------------------------------------------------
-to-report sup [ n ]                    ;; 12 -> "¹²"   -3 -> "⁻³"
+to-report sup [ n ]
   let s (word n)
   let sups [ "⁰" "¹" "²" "³" "⁴" "⁵" "⁶" "⁷" "⁸" "⁹" "⁻" ]
   report reduce [ [a b] -> (word a b) ]
     (n-values (length s) [ i -> item (position (item i s) "0123456789-") sups ])
 end
 to-report exp-text [ n ] report ifelse-value use-sup? [ sup n ] [ (word "^" n) ] end
-
 to-report num-text [ x ] report ifelse-value (x < 0) [ (word "−" abs x) ] [ (word x) ] end
 to-report base-text
-  report ifelse-value (den = 1)
-    [ (word "(" num-text num ")") ]
-    [ (word "(" num-text num "/" den ")") ]
+  report ifelse-value (den = 1) [ (word "(" num-text num ")") ] [ (word "(" num-text num "/" den ")") ]
 end
 to-report abs-base
   report ifelse-value (den = 1) [ (word "(" abs num ")") ] [ (word "(" abs num "/" den ")") ]
 end
-
-to-report dec-text [ r ]               ;; a decimal that never turns into 1.0E-4
+to-report dec-text [ r ]
   let a abs r
   let sg ifelse-value (r < 0) [ "−" ] [ "" ]
   if a = 0 [ report "0" ]
@@ -198,11 +197,21 @@ to-report dec-text [ r ]               ;; a decimal that never turns into 1.0E-4
   let zeros reduce [ [x y] -> (word x y) ] (n-values z [ "0" ])
   report (word sg "0." zeros round (a * 10 ^ (z + 2)))
 end
-to-report fmt [ v ]
-  report ifelse-value (v = int v) [ (word int v) ] [ dec-text v ]
+to-report fmt [ v ] report ifelse-value (v = int v) [ num-text (int v) ] [ dec-text v ] end
+to-report par-num [ x ] report ifelse-value (x < 0) [ (word "(" num-text x ")") ] [ (word x) ] end
+to-report times-text
+  report (word ifelse-value (den = 1) [ par-num num ] [ base-text ] "×" par-num eff-exp)
 end
 to-report fmt-k report ifelse-value (k < 10) [ precision k 1 ] [ round k ] end
+to-report signed-n [ g ] report ifelse-value (eff-exp < 0) [ 0 - g ] [ g ] end
 
+to-report short-value [ g ]
+  let s ifelse-value (num < 0 and (g mod 2 = 1)) [ "−" ] [ "" ]
+  let pg p-val ^ g
+  let qg q-val ^ g
+  if pg = 0 [ report "0" ]
+  report ifelse-value (qg = 1) [ (word s pg) ] [ (word s pg "/" qg) ]
+end
 to-report value-text [ g ]
   let s ifelse-value (num < 0 and (g mod 2 = 1)) [ "−" ] [ "" ]
   let pg p-val ^ g
@@ -213,12 +222,21 @@ to-report value-text [ g ]
     [ let r pg / qg
       report (word s pg "/" qg (ifelse-value (precision r 4 = r) [ " = " ] [ " ≈ " ]) s dec-text r) ]
 end
+to-report rung-text [ g ] report (word base-text (exp-text (signed-n g)) " = " short-value g) end
 
-to-report shown-n report ifelse-value (eff-exp < 0) [ 0 - gen ] [ gen ] end
+to-report screen-title
+  report item screen [
+    "الافتتاح: قوّة العدد وما معنى aⁿ"
+    "الاستكشاف: كيف يتصرّف الحشد مع القوة؟"
+    "المقارنة: نموّ أسّي أم خطي أم تربيعي؟"
+    "مختبر القواعد: ضرب القوى ذات القاعدة الواحدة"
+    "الخلاصة والتأمّل"
+  ]
+end
 
-;; the BIG expression (top of the screen)
 to-report expr-big
-  if mode = m-race [
+  if expr-override != "" [ report expr-override ]
+  if screen = 2 [
     report (word "n=" gen ":   " abs-base (exp-text gen) "=" fmt (lane-val "exp" gen)
       "  |  " abs-base "×" gen "=" fmt (lane-val "lin" gen)
       "  |  " gen (exp-text 2) "=" fmt (lane-val "quad" gen))
@@ -227,12 +245,11 @@ to-report expr-big
     report (word base-text (exp-text m-exp) " × " base-text (exp-text (gen - m-exp))
       " = " base-text (exp-text gen) " = " value-text gen)
   ]
-  report (word base-text (exp-text shown-n) " = " value-text gen)
+  report (word base-text (exp-text (signed-n gen)) " = " value-text gen)
 end
 
-;; the line under it: what a^n REALLY means (the base, repeated)
 to-report expr-line
-  if mode = m-race [ report "" ]
+  if expr-override != "" or screen = 2 or screen = 4 [ report "" ]
   if gen = 0 [ report "= 1" ]
   let one base-text
   let prod ifelse-value (gen <= 4)
@@ -241,99 +258,310 @@ to-report expr-line
   report ifelse-value (eff-exp < 0) [ (word "= 1 ÷ [ " prod " ]") ] [ (word "= " prod) ]
 end
 
-;; the three common mistakes (final exponent)
-to-report safe-pow [ bs ex ]               ;; bs^ex, or 0 when it is undefined
-  report ifelse-value (defined-pow? bs ex) [ bs ^ ex ] [ 0 ]
-end
-to-report defined-pow? [ bs ex ]
-  let ok true
-  carefully [ let r bs ^ ex ] [ set ok false ]
-  report ok
-end
-to-report right-text
-  report ifelse-value (defined-pow? a-val eff-exp) [ fmt (a-val ^ eff-exp) ] [ "غير معرّف" ]
-end
-to-report wrong-times
-  report fmt (a-val * eff-exp)
-end
-to-report wrong-pow
-  report ifelse-value (defined-pow? eff-exp a-val) [ fmt (eff-exp ^ a-val) ] [ "غير معرّف" ]
-end
-to-report colored-text
-  report fmt (colored-at gen)
+to-report right-val report safe-pow a-val eff-exp end
+to-report times-val report a-val * eff-exp end
+to-report pow-val   report safe-pow eff-exp a-val end
+to-report pow-text
+  report ifelse-value (den = 1) [ (word "(" num-text eff-exp ")" (exp-text num)) ]
+                                [ (word "(" num-text eff-exp ")^" base-text) ]
 end
 
 ;; ---------------------------------------------------------------------
-;;  4. SETUP
+;;  4. START-UP, NAVIGATION, TRANSITIONS
 ;; ---------------------------------------------------------------------
-to setup
+to startup init end
+
+to init
   clear-all
   set max-visible 1500
-  set arena-r 19.5
+  set arena-r 17.5
   set frames 16
   set use-sup? true
-  set gen 0
-  set k 1
-  set pos? true
-  set focus 0
-  set arena-t 0
-  set legend-dot 0
-  set cap-a ""
-  set cap-b ""
-  set ok? true
+  set busy? false
+  set quiet? false
+  set narrate? true
+  set tour-n -1
+  set expr-override ""
+  set gen 0  set k 1  set pos? true  set prev-pos? true
+  set screen 0
+  set ready? true
+  set pulse-phase 0
+  set breath-phase 0
+  set drift-phase 0
+  set finished-this-screen? false
+  set idle-alive? true
+  load-scenario
   reset-ticks
-  if num = 0 and eff-exp <= 0 [
-    set ok? false
-    set cap-a "الصفر لا يُرفع إلى أسّ صفر أو أسّ سالب (غير معرّف)"
-    set cap-b "غيّر قيمة البسط أو الأسّ ثم اضغط تهيئة"
-    ask patches [ set pcolor c-bg ]
-    stop
-  ]
-  ifelse mode = m-race [ setup-race ] [ setup-dots ]
+  scene-base
+  say "مرحباً بك في مختبر الأسس"
+      "اضغط «تشغيل المشهد» لبدء الافتتاح، أو «العرض الكامل» لمشاهدة الرحلة كاملة"
+  display
 end
 
-to setup-dots
-  let n0 drawn-count 0
-  set k scale-k 0
-  set dot-size size-for n0
-  make-arena
-  ifelse shrinking?
-    [ foreach range n0 [ i -> make-dot (phyllo-x i n0) (phyllo-y i n0) i n0 ] ]
-    [ make-dot 0 0 0 1 ]
-  if shrinking? [ make-focus ]
-  say-start
-  update-legend
-  update-plots-gen
-  update-bars
-  if rules? and m-exp = 0 [ mark-ancestors ]
-  play-frames
-  if finished? [ say-finish celebrate ]
-end
-
-to make-arena
-  ask patches [ set pcolor c-bg ]
-  create-backdrops 1 [
-    set arena-t self
+to scene-base
+  clear-scene
+  create-stars 75 [
+    setxy (random-xcor) (random-float 42 - 19)
     set shape "circle"
-    set size 2 * arena-r + 2.4
-    setxy 0 0
-    set color c-arena
+    set base-size 0.18 + random-float 0.32
+    set size base-size
+    set ph random 360
+    set vx (random-float 0.018 - 0.009)
+    set vy (random-float 0.012 - 0.006)
+    set color (list 190 205 255 (40 + random 50))
   ]
-  set arena-c0 c-arena
-  set arena-c1 c-arena
-  foreach [ 1.4 3.0 5.0 ] [ d ->                    ;; soft glow rings
-    create-backdrops 1 [
-      set shape "ring"
-      set size 2 * arena-r + 2.4 + d
-      setxy 0 0
-      set color (list 70 110 200 (90 - d * 14))
+  draw-nav
+end
+
+to clear-scene
+  ask turtles with [ not member? self irises ] [ die ]
+  ask patches [ set pcolor c-bg  set plabel "" ]
+  set focus 0  set arena-t 0  set legend-dot 0  set ladder-mark 0  set badge 0  set ladder-sp 0
+  set expr-override ""
+  set gen 0
+  set finished-this-screen? false
+end
+
+to clear-crowd
+  ask (turtle-set dots rings ghosts sparks marks runners) [ die ]
+  ask patches with [ pycor <= 19 and (pxcor <= -20 or pxcor >= 20) ] [ set plabel "" ]
+  set focus 0  set legend-dot 0  set ladder-mark 0  set badge 0  set ladder-sp 0
+end
+
+to draw-nav
+  let names [ "المفهوم" "الاستكشاف" "المقارنة" "القواعد" "الخلاصة" ]
+  ask patches with [ pycor = 23 and pxcor >= -24 and pxcor <= 24 ] [
+    set pcolor ifelse-value (pxcor <= -24 + 12 * screen) [ [ 70 62 30 ] ] [ [ 20 28 52 ] ]
+  ]
+  foreach range 5 [ i ->
+    let x -24 + 12 * i
+    ask patch x 21 [
+      set plabel item i names
+      set plabel-color ifelse-value (i = screen) [ c-gold ] [ c-dim ]
+    ]
+    create-navs 1 [
+      setxy x 23
+      set shape "circle"
+      set size ifelse-value (i = screen) [ 1.9 ] [ 1.05 ]
+      set color ifelse-value (i = screen) [ c-gold ] [ c-dim ]
     ]
   ]
 end
 
-;; sunflower layout: spreads n dots evenly inside the arena
+to say [ a b ] set cap-a a  set cap-b b end
+
+;; iris transition
+to iris-size [ s ] ask irises [ set size s ] end
+to iris-cover
+  create-irises 1 [ setxy 0 0  set shape "circle"  set color [ 8 12 26 ]  set size 0 ]
+  create-irises 1 [ setxy 0 0  set shape "ring"    set color (list 255 215 70 230)  set size 0 ]
+  foreach range 13 [ i ->
+    iris-size (96 * ease-in-out (i / 12))
+    living-tick 0.5
+    display
+    wait 0.014
+  ]
+end
+to iris-reveal
+  foreach range 13 [ i ->
+    iris-size (96 * (1 - ease-out (i / 12)))
+    living-tick 0.5
+    display
+    wait 0.014
+  ]
+  ask irises [ die ]
+end
+
+to goto-screen [ n ]
+  if busy? [ stop ]
+  set busy? true
+  set idle-alive? false
+  iris-cover
+  set screen n
+  scene-base
+  say "" ""
+  iris-reveal
+  carefully [ play-screen ] [
+    say "حدث خطأ غير متوقّع" error-message
+  ]
+  set idle-alive? true
+  set busy? false
+end
+
+to play-screen
+  load-scenario
+  set quiet? false
+  set narrate? true
+  set expr-override ""
+  set finished-this-screen? false
+  if screen = 0 [ play-intro ]
+  if screen = 1 [ play-explore ]
+  if screen = 2 [ play-compare ]
+  if screen = 3 [ play-rules ]
+  if screen = 4 [ play-summary ]
+  set finished-this-screen? true
+end
+
+;; ---------------------------------------------------------------------
+;;  5. CONTINUOUS LIVING ANIMATION  (core of v4)
+;; ---------------------------------------------------------------------
+;; Called every frame / idle step so the world never feels frozen.
+to living-tick [ intensity ]
+  set pulse-phase pulse-phase + 4.2 * intensity
+  set breath-phase breath-phase + 2.8 * intensity
+  set drift-phase drift-phase + 1.6 * intensity
+  if pulse-phase > 360 [ set pulse-phase pulse-phase - 360 ]
+  if breath-phase > 360 [ set breath-phase breath-phase - 360 ]
+  if drift-phase > 360 [ set drift-phase drift-phase - 360 ]
+
+  ;; stars: twinkle + gentle drift
+  ask stars [
+    set ph ph + 6.5 * intensity
+    set size base-size * (0.82 + 0.28 * (0.5 + 0.5 * sin ph))
+    set color (list 190 205 255 (38 + 42 * (0.5 + 0.5 * sin (ph * 1.3))))
+    let nx xcor + vx * intensity
+    let ny ycor + vy * intensity
+    if nx > max-pxcor or nx < min-pxcor [ set vx 0 - vx  set nx xcor + vx ]
+    if ny > max-pycor - 2 or ny < min-pycor + 1 [ set vy 0 - vy  set ny ycor + vy ]
+    setxy nx ny
+  ]
+
+  ;; arena soft breathing
+  if is-turtle? arena-t [
+    ask arena-t [
+      let breathe 1 + 0.018 * sin breath-phase
+      set size (2 * arena-r + 2.4) * breathe
+    ]
+    ask backdrops with [ shape = "ring" ] [
+      let breathe 1 + 0.022 * sin (breath-phase + ph * 40)
+      set size ((2 * arena-r + 2.4) + ph) * breathe
+    ]
+  ]
+
+  ;; permanent focus ring gentle pulse
+  if is-turtle? focus [
+    ask focus [
+      set size f1 * (1 + 0.035 * sin (pulse-phase * 1.1))
+    ]
+  ]
+
+  ;; nav dots: current one breathes, others soft glow
+  ask navs [
+    let active? (abs (xcor - (-24 + 12 * screen)) < 0.5)
+    ifelse active?
+      [ set size 1.9 + 0.28 * sin (pulse-phase * 1.4)
+        set color mix c-gold [ 255 255 220 ] (0.35 + 0.25 * sin (pulse-phase * 1.2)) ]
+      [ set size 1.05 + 0.08 * sin (pulse-phase * 0.7 + xcor * 8)
+        set color c-dim ]
+  ]
+
+  ;; living crowd (after computation finishes)
+  if finished-this-screen? and any? dots [
+    ask dots with [ alive? ] [
+      set angle angle + 0.35 * intensity
+      let br 1 + 0.07 * sin (breath-phase + breath-off)
+      let ox home-x + orbit-r * 0.55 * sin angle
+      let oy home-y + orbit-r * 0.55 * cos angle
+      setxy ox oy
+      set size s1 * br
+    ]
+    ask dots with [ not alive? ] [
+      set size s1 * (0.9 + 0.06 * sin (breath-phase * 0.6 + who))
+    ]
+  ]
+
+  ;; legend and badge float
+  if is-turtle? legend-dot [
+    ask legend-dot [
+      set size 2.4 * (1 + 0.06 * sin (pulse-phase * 0.9))
+    ]
+  ]
+  if is-turtle? badge [
+    ask badge [
+      set size 4 * (1 + 0.05 * sin (pulse-phase * 1.15))
+      set ycor 6.5 + 0.18 * sin (breath-phase * 0.8)
+    ]
+  ]
+  if is-turtle? ladder-mark [
+    ask ladder-mark [
+      set size 1.5 * (1 + 0.12 * sin (pulse-phase * 1.3))
+    ]
+  ]
+
+  ;; runners soft bob when race finished
+  if finished-this-screen? and any? runners [
+    ask runners [
+      set bob-phase bob-phase + 5 * intensity
+      set ycor base-y + 0.22 * sin bob-phase
+      set size 3.6 * (1 + 0.08 * sin (bob-phase * 0.9))
+    ]
+  ]
+
+  step-fx
+end
+
+;; safer wait that still keeps the world breathing
+to living-wait [ secs ]
+  let steps max (list 1 round (secs / 0.018))
+  repeat steps [
+    living-tick 1
+    display
+    wait 0.016
+  ]
+end
+
+;; ---------------------------------------------------------------------
+;;  6. THE CROWD ENGINE
+;; ---------------------------------------------------------------------
 to-report phyllo-x [ i n ] report arena-r * 0.96 * sqrt ((i + 0.5) / n) * sin (i * 137.508) end
 to-report phyllo-y [ i n ] report arena-r * 0.96 * sqrt ((i + 0.5) / n) * cos (i * 137.508) end
+
+to setup-dots
+  set gen 0
+  set pos? true
+  set prev-pos? true
+  let n0 drawn-count 0
+  set k scale-k 0
+  set dot-size size-for n0
+  if not is-turtle? arena-t [ make-arena ]
+  ifelse shrinking?
+    [ foreach range n0 [ i -> make-dot (phyllo-x i n0) (phyllo-y i n0) i n0 ] ]
+    [ make-dot 0 0 0 1 ]
+  if shrinking? [ make-focus ]
+  if screen != 0 [ draw-hud ]
+  if narrate? [ say-start ]
+  update-legend
+  play-frames
+end
+
+to make-arena
+  create-backdrops 1 [
+    set arena-t self
+    set shape "circle"
+    setxy 0 0
+    set size 0
+    set color c-arena
+  ]
+  set arena-c0 c-arena
+  set arena-c1 c-arena
+  foreach [ 1.0 2.0 3.2 ] [ d ->
+    create-backdrops 1 [
+      set shape "ring"
+      set size 0
+      setxy 0 0
+      set color (list 70 110 200 (90 - d * 16))
+      set ph d
+    ]
+  ]
+  foreach range 15 [ i ->
+    let s (2 * arena-r + 2.4) * ease-back (i / 14)
+    ask arena-t [ set size s ]
+    ask backdrops with [ shape = "ring" ] [ set size s + ph ]
+    living-tick 0.6
+    display
+    wait 0.014
+  ]
+end
 
 to make-dot [ x y r n ]
   create-dots 1 [
@@ -345,10 +573,14 @@ to make-dot [ x y r n ]
     set trail? false
     set x1 x  set y1 y  set s1 dot-size  set c1 alive-col
     set x0 x  set y0 y  set s0 0         set c0 rgba c-gold 255
+    set home-x x  set home-y y
+    set angle random 360
+    set orbit-r 0.15 + random-float 0.35
+    set breath-off random 360
     set pop? true
     set pulse? false
     set still? false
-    set dly 0.4 * r / (max (list 1 n))   ;; centre pops first, then outward
+    set dly 0.4 * r / (max (list 1 n))
     setxy x y
     set size 0
     set color c0
@@ -368,39 +600,25 @@ to make-focus
   ]
 end
 
-;; ---------------------------------------------------------------------
-;;  5. RUNNING:  go / step  ->  one generation
-;; ---------------------------------------------------------------------
-to go
-  if not ok? [ stop ]
-  if finished? [ stop ]
-  advance
-end
-
-to step
-  if ok? and not finished? [ advance ]
-end
-
-to advance
-  ifelse mode = m-race [ race-step ] [ dots-step ]
-end
-
 to dots-step
-  let was-pos? pos?
+  set prev-pos? pos?
   set gen gen + 1
   set pos? not (num < 0 and (gen mod 2 = 1))
   prepare-generation
-  say-gen
+  if narrate? [ say-gen ]
   update-legend
   play-frames
-  update-plots-gen
-  update-bars
+  light-ladder gen
   tick
   if rules? and gen = m-exp and gen < eff-exp [ stage-break ]
-  if finished? [ say-finish celebrate ]
+  if finished? and not quiet? [
+    if narrate? [ say-finish ]
+    celebrate
+    set finished-this-screen? true
+  ]
+  if not finished? [ idle-frames (round (frames * 0.32)) ]
 end
 
-;; ---- PLAN: decide where every dot will be at the end of the generation ----
 to prepare-generation
   let tt drawn-count gen
   let tc colored-dots gen
@@ -412,7 +630,7 @@ to prepare-generation
     spawn-children (tt - old-n)
     place-children tt
   ]
-  if shrinking? [                              ;; decay: outer dots fade first
+  if shrinking? [
     ask dots [
       let was alive?
       set alive? (rnk < tc)
@@ -434,10 +652,11 @@ to prepare-generation
     ask focus [ set f0 size ]
     set f1 min (list (2 * arena-r + 1) (max (list (dot-size * 1.7) (2 * arena-r * 0.97 * sqrt (tc / tt) + dot-size))))
   ]
+  if is-turtle? badge [ ask badge [ set b0 sign-col prev-pos?  set b1 sign-col pos? ] ]
+  if is-turtle? ladder-mark [ ask ladder-mark [ set l0 ycor  set l1 ladder-y gen ] ]
   start-effects old-n tt
 end
 
-;; every parent hatches its children (the "fission")
 to spawn-children [ how-many ]
   let np count dots
   let base floor (how-many / np)
@@ -456,20 +675,23 @@ to spawn-children [ how-many ]
         set s0 0
         set c0 rgba c-gold 255
         set dly random-float 0.3
+        set home-x xcor  set home-y ycor
+        set angle random 360
+        set orbit-r 0.15 + random-float 0.4
+        set breath-off random 360
       ]
     ]
   ]
 end
 
-;; where do the children end up?
 to place-children [ tt ]
-  ;; start every child at its parent, then let all dots push each other
-  ;; apart a few times (fewer rounds when the crowd is big = faster)
   ask dots [ setxy (x1 + random-float 0.6 - 0.3) (y1 + random-float 0.6 - 0.3) ]
   relax-crowd (ifelse-value (tt <= 40) [ 10 ] [ ifelse-value (tt <= 120) [ 6 ] [ ifelse-value (tt <= 500) [ 5 ] [ 4 ] ] ])
   ask dots [
     set x1 xcor
     set y1 ycor
+    set home-x xcor
+    set home-y ycor
     setxy x0 y0
   ]
 end
@@ -482,12 +704,12 @@ to relax-crowd [ iters ]
       let sx 0
       let sy 0
       ask other dots in-radius d [
-        let vx [xcor] of me - xcor
-        let vy [ycor] of me - ycor
-        let dist max (list 0.05 (sqrt (vx * vx + vy * vy)))
+        let offx [xcor] of me - xcor
+        let offy [ycor] of me - ycor
+        let dist max (list 0.05 (sqrt (offx * offx + offy * offy)))
         let push (d - dist) / dist * 0.5
-        set sx sx + vx * push
-        set sy sy + vy * push
+        set sx sx + offx * push
+        set sy sy + offy * push
       ]
       set pushx sx
       set pushy sy
@@ -503,19 +725,19 @@ to relax-crowd [ iters ]
   ]
 end
 
-;; ---- ANIMATE ----
 to play-frames
   foreach (range 1 (frames + 1)) [ i ->
     let t i / frames
     tween-dots t
     tween-extras t
     if show-effects? and (i mod 2 = 0) and (i <= frames * 0.7) [ drop-trails ]
-    step-fx
+    living-tick 0.7
     display
     wait (gen-delay / frames)
   ]
   commit-dots
   if is-turtle? focus [ ask focus [ set size f1  set color rgba (sign-col pos?) 230 ] ]
+  if is-turtle? badge [ ask badge [ set color rgba b1 255 ] ]
 end
 
 to tween-dots [ t ]
@@ -536,22 +758,22 @@ to tween-dots [ t ]
 end
 
 to tween-extras [ t ]
+  let ez ease-in-out t
   if is-turtle? arena-t [
-    let ez ease-in-out t
-    ask arena-t [
-      set color mix (mix arena-c0 arena-c1 ez) (sign-col pos?) (0.22 * sin (180 * t))
-    ]
+    ask arena-t [ set color mix (mix arena-c0 arena-c1 ez) (sign-col pos?) (0.22 * sin (180 * t)) ]
   ]
   if is-turtle? focus [ ask focus [ set size f0 + (f1 - f0) * ease-out t ] ]
+  if is-turtle? badge [ ask badge [ set color rgba (mix b0 b1 ez) 255 ] ]
+  if is-turtle? ladder-mark [ ask ladder-mark [ setxy xcor (l0 + (l1 - l0) * ease-out t) ] ]
 end
 
-;; make the "end state" the new "start state"
 to commit-dots
   ask dots [
     setxy x1 y1
     set size s1
     set color c1
     set x0 x1  set y0 y1  set s0 s1  set c0 c1
+    set home-x x1  set home-y y1
     set pop? false  set pulse? false  set trail? false  set fading? false
     set still? true  set dly 0
   ]
@@ -559,21 +781,95 @@ end
 
 to idle-frames [ n ]
   repeat n [
-    step-fx
+    living-tick 1
     display
     wait (gen-delay / frames)
   ]
 end
 
+;; HUD
+to-report ladder-y [ g ] report 14 - g * ladder-sp end
+
+to draw-hud
+  let tot abs eff-exp
+  set ladder-sp min (list 4 (28 / (tot + 1)))
+  ask patch -27 18 [ set plabel "الأجيال"  set plabel-color c-dim ]
+  foreach range (tot + 1) [ g ->
+    ask patch -27 (round ladder-y g) [ set plabel rung-text g  set plabel-color [ 70 85 120 ] ]
+  ]
+  create-marks 1 [
+    set ladder-mark self
+    set shape "orb"
+    set size 1.5
+    setxy -35 ladder-y 0
+    set color c-gold
+    set float-phase random 360
+  ]
+  create-marks 1 [
+    set badge self
+    set shape "orb"
+    set size 4
+    setxy 28 6.5
+    set color rgba c-pos 255
+    set b0 c-pos  set b1 c-pos
+    set float-phase random 360
+  ]
+  ask patch 28 11 [ set plabel "الإشارة"  set plabel-color c-dim ]
+  ask patch 28 17 [ set plabel "الجيل"  set plabel-color c-dim ]
+  light-ladder 0
+end
+
+to-report reached-col [ r ]
+  report ifelse-value rules? [
+    ifelse-value (r <= m-exp) [ [ 230 200 90 ] ] [ [ 120 220 200 ] ]
+  ] [ [ 150 165 205 ] ]
+end
+
+to light-ladder [ g ]
+  if ladder-sp = 0 [ stop ]
+  foreach range ((abs eff-exp) + 1) [ r ->
+    ask patch -27 (round ladder-y r) [
+      set plabel-color ifelse-value (r = g) [ [ 255 255 255 ] ]
+        [ ifelse-value (r < g) [ reached-col r ] [ [ 70 85 120 ] ] ]
+    ]
+  ]
+  ask patch 28 15 [ set plabel gen  set plabel-color white ]
+  ask patch 28 2 [
+    set plabel ifelse-value pos? [ "موجبة" ] [ "سالبة" ]
+    set plabel-color sign-col pos?
+  ]
+end
+
+to update-legend
+  if screen = 0 [ stop ]
+  if not is-turtle? legend-dot [
+    create-marks 1 [
+      set legend-dot self
+      set shape "orb"
+      setxy 28 -11
+      set label-color white
+      set float-phase random 360
+    ]
+    ask patch 28 -8 [ set plabel "كل نقطة تمثّل"  set plabel-color c-dim ]
+  ]
+  ask legend-dot [
+    set size 2.4
+    set color rgba (ifelse-value (k > 1.05) [ c-gold ] [ [ 200 205 220 ] ]) 255
+  ]
+  ask patch 28 -14 [
+    set plabel (word "k = " fmt-k)
+    set plabel-color ifelse-value (k > 1.05) [ c-gold ] [ white ]
+  ]
+end
+
 ;; ---------------------------------------------------------------------
-;;  6a. EFFECTS  (rings, sparks, trails)  -- all optional via show-effects?
+;;  7. EFFECTS
 ;; ---------------------------------------------------------------------
 to start-effects [ old-n tt ]
   if not show-effects? [ stop ]
-  ring-pulse 0 0 2 (2 * arena-r + 4) (sign-col pos?) frames       ;; "new generation" ring
+  ring-pulse 0 0 2 (2 * arena-r + 4) (sign-col pos?) frames
   let spots []
   ifelse tt > old-n [
-    ;; fission: pops at some parents, trails behind some children
     let ps dots with [ not pop? ]
     set spots [ (list x1 y1) ] of (n-of (min (list 40 count ps)) ps)
     foreach spots [ s -> burst (item 0 s) (item 1 s) 5 c-gold 0.9 ]
@@ -581,12 +877,10 @@ to start-effects [ old-n tt ]
     ask n-of (min (list 110 count cs)) cs [ set trail? true ]
   ] [
     ifelse any? dots with [ fading? ] [
-      ;; decay: grey dust drifts away from fading dots
       let fs dots with [ fading? ]
       set spots [ (list x1 y1) ] of (n-of (min (list 50 count fs)) fs)
       foreach spots [ s -> burst (item 0 s) (item 1 s) 2 c-grey 0.35 ]
     ] [
-      ;; scaled crowd: the real splitting happens INSIDE each dot
       set spots [ (list x1 y1) ] of (n-of (min (list 25 count dots)) dots)
       foreach spots [ s -> burst (item 0 s) (item 1 s) 3 c-gold 0.6 ]
     ]
@@ -598,9 +892,30 @@ to burst [ x y n col spd ]
     setxy x y
     set shape "circle"
     set size 0.3 + random-float 0.35
-    set heading random-float 360
-    set vel spd * (0.5 + random-float 0.9)
+    let h random-float 360
+    let v spd * (0.5 + random-float 0.9)
+    set spx v * sin h
+    set spy v * cos h
+    set grav 0
     set life 10 + random 5
+    set life0 life
+    set cc col
+    set color rgba col 255
+  ]
+end
+
+to firework [ x y col ]
+  ring-pulse x y 1 10 col 16
+  create-sparks 26 [
+    setxy x y
+    set shape "circle"
+    set size 0.35 + random-float 0.35
+    let h random-float 360
+    let v 0.35 + random-float 0.75
+    set spx v * sin h
+    set spy v * cos h
+    set grav 0.03
+    set life 22 + random 10
     set life0 life
     set cc col
     set color rgba col 255
@@ -637,12 +952,14 @@ end
 to step-fx
   ask sparks [
     set life life - 1
-    let nx xcor + vel * sin heading
-    let ny ycor + vel * cos heading
-    ifelse (life <= 0) or (abs nx > max-pxcor - 0.5) or (abs ny > max-pycor - 0.5)
+    set spy spy - grav
+    let nx xcor + spx
+    let ny ycor + spy
+    ifelse (life <= 0) or (abs nx > max-pxcor - 0.5) or (ny > max-pycor - 0.5) or (ny < min-pycor + 0.5)
       [ die ]
       [ setxy nx ny
-        set vel vel * 0.86
+        set spx spx * ifelse-value (grav > 0) [ 0.95 ] [ 0.86 ]
+        set spy spy * ifelse-value (grav > 0) [ 0.95 ] [ 0.86 ]
         set color rgba cc (255 * life / life0) ]
   ]
   ask rings with [ not perm? ] [
@@ -662,10 +979,8 @@ to step-fx
 end
 
 ;; ---------------------------------------------------------------------
-;;  6b. STORY MOMENTS: captions, stage break, finale
+;;  STORY MOMENTS
 ;; ---------------------------------------------------------------------
-to say [ a b ] set cap-a a  set cap-b b end
-
 to say-start
   ifelse rules? [
     say "المرحلة 1: نبني القوة الأولى جيلاً بعد جيل"
@@ -673,7 +988,7 @@ to say-start
   ] [
     ifelse not shrinking? [
       say "نبدأ بنقطة واحدة تمثّل عميلاً واحداً"
-          (word "في كل جيل ينقسم كل عميل إلى " p-val " عملاء — اضغط تشغيل")
+          (word "في كل جيل ينقسم كل عميل إلى " p-val " عملاء")
     ] [
       ifelse eff-exp < 0 [
         say "الأس السالب يعني المقلوب: نقلب القاعدة ثم نرفعها للأس"
@@ -718,10 +1033,10 @@ to say-finish
     ] [
       ifelse eff-exp > 0 [
         set a (word "القوة تعني ضرب القاعدة في نفسها " eff-exp " مرات")
-        set b (word "الصحيح: " right-text "  ✓     الخطأ الشائع (القاعدة × الأس): " wrong-times "  ✗")
+        set b (word "ولهذا الناتج " fmt right-val " وليس " fmt times-val " (القاعدة × الأس)")
       ] [
         set a "الأس السالب جعل الحشد يتقلّص إلى المقلوب"
-        set b (word "بقي " fmt (colored-at gen) " من أصل " fmt (pool-at gen) " فالقيمة = " right-text)
+        set b (word "بقي " fmt (colored-at gen) " من أصل " fmt (pool-at gen) " فالقيمة = " fmt right-val)
       ]
     ]
     if num < 0 and not rules? [
@@ -733,7 +1048,6 @@ to say-finish
   say a b
 end
 
-;; rules lab: stage 1 is finished -> freeze, flash, mark the "team"
 to stage-break
   mark-ancestors
   ifelse any? dots with [ fam >= 0 ]
@@ -745,7 +1059,6 @@ to stage-break
   idle-frames (frames * 2)
 end
 
-;; mark the stage-1 crowd with a gold outline (only when it is small enough to see)
 to mark-ancestors
   if not shrinking? and count dots <= 12 [
     ask dots [ set fam who  set shape "orb ring" ]
@@ -757,13 +1070,13 @@ to celebrate
     ring-pulse 0 0 4 (2 * arena-r + 8) c-gold (frames + 4)
     let spots [ (list xcor ycor) ] of (n-of (min (list 30 count dots)) dots)
     foreach spots [ s -> burst (item 0 s) (item 1 s) 3 c-gold 1.1 ]
+    firework -26 8 c-gold
+    firework 26 8 (sign-col pos?)
   ]
   if rules? and not shrinking? [ regroup-families ]
   idle-frames (frames + 4)
 end
 
-;; rules lab finale: each gold-ringed dot (a^m of them) and its descendants
-;; (a^n each) move into their own group  ->  a^m groups x a^n dots = a^(m+n)
 to regroup-families
   let ancestors sort-on [ who ] dots with [ fam = who ]
   let nf length ancestors
@@ -784,6 +1097,7 @@ to regroup-families
       ask item i team [
         set x1 cx + rc * 0.95 * sqrt ((i + 0.5) / members) * sin (i * 137.508)
         set y1 cy + rc * 0.95 * sqrt ((i + 0.5) / members) * cos (i * 137.508)
+        set home-x x1  set home-y y1
         set s1 sz
         set still? false
       ]
@@ -800,68 +1114,184 @@ to regroup-families
       set size 2 * rc + sz
       set color rgba c-gold 190
     ]
-    ask patch (round cx) (round (cy + rc + sz / 2 + 1)) [ set plabel members  set plabel-color c-gold ]
   ]
 end
 
-to update-legend
-  if not is-turtle? legend-dot [
-    create-legends 1 [
-      set legend-dot self
-      set shape "orb"
-      setxy -25 -18
-      set label-color white
+;; ---------------------------------------------------------------------
+;;  8. THE FIVE SCREENS
+;; ---------------------------------------------------------------------
+to play-intro
+  use-base 2 1 4 2 2
+  set narrate? false
+  set expr-override "aⁿ = ؟"
+  say "ما معنى aⁿ ؟" "سؤال بسيط، لكنه يخفي فكرة جميلة... لنراها بأعيننا"
+  living-wait 1.1
+  set quiet? true
+  setup-dots
+  say "كل شيء يبدأ بعميل واحد" "سنقول إن القاعدة هي a = 2: في كل جيل ينقسم كل عميل إلى 2"
+  set expr-override ""
+  living-wait 1.0
+  repeat 4 [
+    dots-step
+    say (word "الجيل " gen) "ضربنا في 2 مرة أخرى"
+  ]
+  set expr-override "aⁿ = a × a × ⋯ × a"
+  say "aⁿ تعني: اضرب a في نفسها n مرة" "لا تعني a × n — هذه هي الفكرة الأولى"
+  if show-effects? [ ring-pulse 0 0 2 (2 * arena-r + 8) c-gold (frames + 4) ]
+  swirl
+  say "لنكتشف التفاصيل" "اضغط «التالي» للانتقال إلى الاستكشاف"
+  if show-effects? [ firework -26 8 c-gold  firework 26 8 c-pos ]
+  living-wait 1.6
+  set quiet? false
+  set finished-this-screen? true
+end
+
+to swirl
+  commit-dots
+  ask n-of (min (list 100 count dots)) dots [ set trail? true ]
+  foreach range 34 [ i ->
+    let ang 260 * ease-in-out (i / 33)
+    ask dots [
+      let r sqrt (x1 * x1 + y1 * y1)
+      let a0 atan x1 y1
+      setxy (r * sin (a0 + ang)) (r * cos (a0 + ang))
     ]
-    ask patch -22 -15 [ set plabel "كل نقطة تمثّل" set plabel-color [ 190 200 225 ] ]
+    if show-effects? and (i mod 3 = 0) [ drop-trails ]
+    living-tick 0.8
+    display
+    wait 0.018
   ]
-  ask legend-dot [
-    set size min (list 3 dot-size)
-    set color rgba (ifelse-value (k > 1.05) [ c-gold ] [ [ 200 205 220 ] ]) 255
-    set label (word "= " fmt-k)
+  ask dots [ set x1 xcor  set y1 ycor  set home-x xcor  set home-y ycor ]
+  commit-dots
+end
+
+to play-explore
+  if num = 0 and eff-exp <= 0 [ undefined-msg stop ]
+  setup-dots
+  ifelse finished? [ say-finish celebrate ] [ idle-frames (frames / 2) ]
+  while [ not finished? ] [ dots-step ]
+  ;; keep the living world breathing after finish
+  living-wait 2.2
+end
+
+to undefined-msg
+  say "الصفر لا يُرفع إلى أسّ صفر أو أسّ سالب (غير معرّف)" "اختر سيناريو آخر ثم اضغط «تشغيل المشهد»"
+  set finished-this-screen? true
+end
+
+to play-rules
+  if num = 0 and eff-exp <= 0 [ undefined-msg stop ]
+  setup-dots
+  idle-frames (frames / 2)
+  while [ not finished? ] [ dots-step ]
+  living-wait 2.0
+end
+
+to play-summary
+  let saved gen-delay
+  set gen-delay gen-delay * 0.55
+  set quiet? true
+  set narrate? false
+  set expr-override ""
+  vignette 2 1 3 "الأس الموجب = ضرب متكرر" "كل نقطة تنقسم، فينمو الحشد بسرعة"
+  vignette 3 1 -2 "الأس السالب = المقلوب" "الحشد يتقلّص ويبقى جزء صغير منه"
+  vignette -2 1 3 "الإشارة تتبدّل مع كل ضرب" "أس فردي ⟵ أحمر، أس زوجي ⟵ أزرق"
+  clear-crowd
+  foreach [
+    [ "aⁿ = a × a × ⋯ × a" "الأس الموجب: نضرب القاعدة في نفسها n مرة" ]
+    [ "a⁻ⁿ = 1 / aⁿ" "الأس السالب: المقلوب" ]
+    [ "a⁰ = 1" "الأس صفر: لم نضرب شيئاً بعد" ]
+    [ "aᵐ × aⁿ = aᵐ⁺ⁿ" "ضرب القوى ذات القاعدة الواحدة: نجمع الأسّين" ]
+  ] [ card ->
+    set expr-override item 0 card
+    say item 1 card "من رحلتنا في هذا المختبر"
+    if show-effects? [
+      ring-pulse 0 0 2 46 c-gold 16
+      firework (random-float 40 - 20) (random-float 14 - 4) one-of (list c-pos c-neg c-gold c-green)
+    ]
+    living-wait 1.8
   ]
+  say "سؤال للتأمّل: ماذا تتوقع لقيمة (−1)ⁿ كلما زاد n ؟"
+      "اختر السيناريو (−1)⁷ ثم اضغط «تشغيل المشهد» في الاستكشاف لتتحقق من إجابتك"
+  if show-effects? [
+    repeat 10 [
+      firework (random-float 56 - 28) (random-float 20 - 4) one-of (list c-pos c-neg c-gold c-green [ 190 120 255 ])
+      living-wait 0.35
+    ]
+  ]
+  living-wait 1.6
+  set gen-delay saved
+  set quiet? false
+  set narrate? true
+  set finished-this-screen? true
+end
+
+to vignette [ nu de ex a b ]
+  clear-crowd
+  use-base nu de ex 0 0
+  say a b
+  setup-dots
+  while [ not finished? ] [ dots-step ]
+  living-wait 1.1
 end
 
 ;; ---------------------------------------------------------------------
-;;  6c. GROWTH RACE
+;;  9. SCREEN 2: RACE + COMPARISON BARS
 ;; ---------------------------------------------------------------------
+to play-compare
+  setup-race
+  idle-frames (frames / 2)
+  while [ not finished? ] [ race-step ]
+  living-wait 1.4
+  wipe-world
+  show-bars
+  set finished-this-screen? true
+  living-wait 2.5
+end
+
+to-report lane-y [ l ] report ifelse-value (l = "exp") [ 12 ] [ ifelse-value (l = "lin") [ 2 ] [ -8 ] ] end
+to-report x-pos [ v ]
+  report -30 + 60 * ((ln (1 + v)) / (ln (1 + race-max)))
+end
+
 to setup-race
+  set gen 0
   set race-max 1
   foreach range (race-n + 1) [ g ->
     set race-max max (list race-max (lane-val "exp" g) (lane-val "lin" g) (lane-val "quad" g))
   ]
-  ask patches [ set pcolor c-bg ]
-  foreach [ 11 0 -11 ] [ y -> ask patches with [ abs (pycor - y) <= 4 ] [ set pcolor c-lane ] ]
-  ask patches with [ pxcor = 22 or pxcor = 23 ] [
-    set pcolor ifelse-value ((pxcor + pycor) mod 2 = 0) [ [ 230 230 240 ] ] [ [ 60 66 90 ] ]
+  foreach [ "exp" "lin" "quad" ] [ l ->
+    ask patches with [ abs (pycor - lane-y l) <= 4 ] [ set pcolor c-lane ]
   ]
-  ask patch -14 14 [ set plabel "أسّي: ضرب متكرر"  set plabel-color c-pos ]
-  ask patch -14  3 [ set plabel "خطي: جمع متكرر"  set plabel-color [ 60 200 120 ] ]
-  ask patch -14 -8 [ set plabel "تربيعي: الخطوة × نفسها"  set plabel-color [ 255 160 40 ] ]
-  ifelse log-scale?
-    [ foreach [ 1 10 100 1000 10000 100000 ] [ v ->
-        if v <= race-max [ ask patch (round x-pos v) -17 [ set plabel v  set plabel-color [ 170 180 205 ] ] ] ] ]
-    [ ask patch (round x-pos race-max) -17 [ set plabel fmt race-max  set plabel-color [ 170 180 205 ] ] ]
-  ask patch 0 -20 [
-    set plabel ifelse-value log-scale? [ "المقياس لوغاريتمي: كل علامة تساوي 10 أضعاف التي قبلها" ] [ "المقياس خطي" ]
-    set plabel-color [ 170 180 205 ]
+  ask patches with [ pxcor = 33 or pxcor = 34 ] [
+    if pycor <= 17 and pycor >= -13 [
+      set pcolor ifelse-value ((pxcor + pycor) mod 2 = 0) [ [ 230 230 240 ] ] [ [ 60 66 90 ] ]
+    ]
   ]
-  make-runner "exp"  11 c-pos
-  make-runner "lin"   0 [ 60 200 120 ]
-  make-runner "quad" -11 [ 255 160 40 ]
+  ask patch -22 (lane-y "exp" + 3)  [ set plabel "أسّي: ضرب متكرر"        set plabel-color c-pos ]
+  ask patch -22 (lane-y "lin" + 3)  [ set plabel "خطي: جمع متكرر"         set plabel-color c-green ]
+  ask patch -22 (lane-y "quad" + 3) [ set plabel "تربيعي: الخطوة × نفسها" set plabel-color c-orange ]
+  foreach [ 1 10 100 1000 10000 100000 ] [ v ->
+    if v <= race-max [ ask patch (round x-pos v) -14 [ set plabel v  set plabel-color [ 170 180 205 ] ] ]
+  ]
+  ask patch 0 -17 [ set plabel "المقياس لوغاريتمي: كل علامة تساوي 10 أضعاف التي قبلها"  set plabel-color [ 170 180 205 ] ]
+  make-runner "exp"  c-pos
+  make-runner "lin"  c-green
+  make-runner "quad" c-orange
   say "سباق بين ثلاثة عدّائين: أسّي وخطي وتربيعي"
-      "يبدأ الجميع معاً، وفي كل خطوة يتقدّم كل عدّاء حسب قاعدته — اضغط تشغيل"
-  update-plots-gen
-  update-bars
+      "يبدأ الجميع معاً، وفي كل خطوة يتقدّم كل عدّاء حسب قاعدته"
 end
 
-to make-runner [ l y c ]
+to make-runner [ l c ]
   create-runners 1 [
     set lane l
     set rcol c
     set shape "orb"
     set size 3.6
     set color rgba c 255
-    setxy (x-pos (lane-val l 0)) y
+    setxy (x-pos (lane-val l 0)) (lane-y l)
+    set base-y lane-y l
+    set bob-phase random 360
     set label-color white
     set label fmt (lane-val l 0)
   ]
@@ -871,7 +1301,7 @@ to race-step
   set gen gen + 1
   ask runners [ set x0 xcor  set x1 x-pos (lane-val lane gen) ]
   if show-effects? [
-    foreach [ 11 0 -11 ] [ y -> ring-pulse -23.5 y 2 8 c-gold frames ]
+    foreach [ "exp" "lin" "quad" ] [ l -> ring-pulse -30 (lane-y l) 2 8 c-gold frames ]
   ]
   foreach (range 1 (frames + 1)) [ i ->
     let t i / frames
@@ -889,7 +1319,7 @@ to race-step
         ]
       ]
     ]
-    step-fx
+    living-tick 0.7
     display
     wait (gen-delay / frames)
   ]
@@ -900,7 +1330,6 @@ to race-step
   ]
   say (word "الخطوة " gen " من " race-n)
       "انظر كيف يبتعد العدّاء الأزرق (الأسّي) عن الأخضر (الخطي) والبرتقالي (التربيعي)"
-  update-plots-gen
   tick
   if finished? [ race-finale ]
 end
@@ -912,58 +1341,146 @@ to race-finale
   if show-effects? [
     let w one-of runners with [ lane = "exp" ]
     ring-pulse [xcor] of w [ycor] of w 3 16 c-gold (frames + 4)
-    foreach n-values 8 [ i -> i ] [ i -> burst [xcor] of w [ycor] of w 6 c-gold 1.2 ]
+    firework [xcor] of w [ycor] of w c-gold
+    firework -10 (lane-y "exp") c-pos
   ]
   idle-frames (frames + 4)
 end
 
-;; ---------------------------------------------------------------------
-;;  6d. PLOTS
-;; ---------------------------------------------------------------------
-to plot-point [ pen g v ]
-  set-current-plot plot-g
-  set-current-plot-pen pen
-  if v > 0 [ plotxy g (log v 10) ]
+to wipe-world
+  ask runners [ die ]
+  foreach range 19 [ i ->
+    let edge -37 + 4 * i
+    ask patches with [ pxcor <= edge and pxcor > edge - 5 ] [ set pcolor c-bg  set plabel "" ]
+    ask patches with [ pxcor <= edge and pxcor > edge - 5 and pycor = 23 ] [ set pcolor [ 20 28 52 ] ]
+    living-tick 0.5
+    display
+    wait 0.016
+  ]
+  draw-nav
+  clear-race-leftovers
+end
+to clear-race-leftovers
+  ask patches with [ pycor <= 19 ] [ set pcolor c-bg  set plabel "" ]
 end
 
-to update-plots-gen
-  ifelse mode = m-race [
-    plot-point pen-e gen (lane-val "exp" gen)
-    plot-point pen-l gen (lane-val "lin" gen)
-    plot-point pen-q gen (lane-val "quad" gen)
-  ] [
-    plot-point pen-e gen (abs (ratio ^ gen))
+to-report bar-x [ i ] report -17 + 17 * i end
+to-report bar-h [ v m ]
+  if v = 0 [ report 0 ]
+  report max (list 0.6 (min (list 10 (14 * abs v / m))))
+end
+
+to show-bars
+  let vals (list right-val times-val pow-val)
+  let m max (list 0.000001 (max (map [ v -> abs v ] vals)))
+  let cols (list c-green c-neg c-orange)
+  let heights map [ v -> bar-h v m ] vals
+  set expr-override (word base-text (exp-text eff-exp) " = " fmt right-val "   ≠   "
+                          times-text " = " fmt times-val)
+  say "الصحيح أم الخطأ؟ الأعمدة تكشف الفرق"
+      "الخطأ الشائع: ضرب القاعدة في الأس، أو قلب الأدوار بين القاعدة والأس"
+  ask patches with [ (pycor = -1) and (abs pxcor <= 26) ] [ set pcolor [ 60 70 100 ] ]
+  let low-end max (list 0 (max (map [ i -> ifelse-value (item i vals < 0) [ item i heights ] [ 0 ] ] [ 0 1 2 ])))
+  let ny -4.5 - low-end
+  let names (list "الصحيح" "خطأ شائع ١" "خطأ شائع ٢")
+  let forms (list (word base-text (exp-text eff-exp)) times-text pow-text)
+  foreach range 3 [ i ->
+    ask patch (bar-x i) ny [ set plabel item i names  set plabel-color item i cols ]
+    ask patch (bar-x i) (ny - 2.5) [ set plabel item i forms  set plabel-color white ]
+  ]
+  foreach range 21 [ f ->
+    let t ease-out (f / 20)
+    foreach range 3 [ i ->
+      let v item i vals
+      let h t * item i heights
+      let bx bar-x i
+      ask patches with [ (abs (pxcor - bx) <= 4) and (pycor != -1) ] [
+        let rel ifelse-value (v >= 0) [ pycor + 1 ] [ -1 - pycor ]
+        if rel > 0 and rel <= h [
+          set pcolor mix (item i cols) [ 255 255 255 ] (0.30 * rel / 14)
+        ]
+      ]
+    ]
+    living-tick 0.6
+    display
+    wait 0.016
+  ]
+  foreach range 3 [ i ->
+    let v item i vals
+    let top ifelse-value (v >= 0) [ -1 + item i heights + 1.5 ] [ -1 - item i heights - 1.5 ]
+    let ok-val? ifelse-value (i = 2) [ defined-pow? eff-exp a-val ] [ true ]
+    ask patch (bar-x i) (round top) [
+      set plabel ifelse-value ok-val? [ fmt v ] [ "غير معرّف" ]
+      set plabel-color white
+    ]
+    create-marks 1 [
+      setxy (bar-x i) 18
+      set shape ifelse-value (i = 0) [ "check" ] [ "x" ]
+      set color rgba (item i cols) 255
+      set size 0
+      set l0 i
+    ]
+  ]
+  foreach range 15 [ f ->
+    ask marks with [ shape = "check" or shape = "x" ] [ set size 3.6 * ease-back (f / 14) ]
+    living-tick 0.6
+    display
+    wait 0.016
+  ]
+  if show-effects? [
+    firework (bar-x 0) 18 c-green
+    ring-pulse (bar-x 1) 18 1 6 c-neg 14
+    ring-pulse (bar-x 2) 18 1 6 c-orange 14
+  ]
+  idle-frames (frames * 2)
+end
+
+;; ---------------------------------------------------------------------
+;;  10. BUTTONS + CONTINUOUS IDLE LOOP
+;; ---------------------------------------------------------------------
+to go-next if screen < 4 [ goto-screen (screen + 1) ] end
+to go-prev if screen > 0 [ goto-screen (screen - 1) ] end
+to replay-screen goto-screen screen end
+
+to tour-go
+  if tour-n < 0 [ set tour-n 0 ]
+  goto-screen tour-n
+  set tour-n tour-n + 1
+  if tour-n > 4 [ set tour-n -1  stop ]
+  wait 0.55
+end
+
+;; Continuous living loop — attach to a forever button if desired.
+;; The model already breathes during waits; this keeps motion when idle.
+to keep-alive
+  if not busy? and idle-alive? [
+    living-tick 1
+    display
   ]
 end
 
-;; bars: the correct a^n next to the two common mistakes, at generation gen
-to update-bars
-  set-current-plot plot-b
-  clear-plot
-  if mode = m-race [ stop ]
-  let n shown-n
-  let good safe-pow a-val n
-  let bad1 a-val * n
-  let bad2 safe-pow n a-val
-  let hi max (list good bad1 bad2 1)
-  let lo min (list good bad1 bad2 0)
-  set-plot-x-range 0 3
-  set-plot-y-range lo (hi * 1.1)
-  set-current-plot-pen pen-b0  plotxy 0 good
-  set-current-plot-pen pen-b1  plotxy 1 bad1
-  set-current-plot-pen pen-b2  plotxy 2 bad2
+to play-custom [ nu de ex ]
+  if busy? [ stop ]
+  set busy? true
+  set screen 1
+  scene-base
+  use-base nu de ex 1 1
+  apply-speed
+  set quiet? false  set narrate? true
+  play-explore
+  set busy? false
 end
 @#$#@#$#@
 GRAPHICS-WINDOW
-224
-74
-737
-479
+8
+112
+665
+517
 -1
 -1
 9.0
 1
-11
+12
 1
 1
 1
@@ -971,275 +1488,43 @@ GRAPHICS-WINDOW
 1
 1
 1
--28
-28
--22
-22
+-36
+36
+-20
+24
 0
 0
 1
 ticks
 30.0
 
-TEXTBOX
+MONITOR
 8
 4
-216
-32
-مختبر الأسس
-20
-105.0
-1
-
-TEXTBOX
-8
-32
-216
-66
-aⁿ  تعني: نضرب القاعدة a في نفسها n مرة — وليس a × n
-10
-5.0
-1
-
-BUTTON
-8
-70
-76
-105
-تهيئة
-setup
+665
+40
 NIL
-1
-T
-OBSERVER
-NIL
-NIL
-NIL
-NIL
-1
-
-BUTTON
-80
-70
-148
-105
-تشغيل
-go
-T
-1
-T
-OBSERVER
-NIL
-NIL
-NIL
-NIL
-0
-
-BUTTON
-152
-70
-216
-105
-خطوة
-step
-NIL
-1
-T
-OBSERVER
-NIL
-NIL
-NIL
-NIL
-0
-
-CHOOSER
-8
-112
-216
-157
-الوضع
-mode
-"انشطار وتلاشي" "سباق النمو" "مختبر القواعد"
-0
-
-SLIDER
-8
-164
-216
-197
-البسط (num)
-num
--6
-6
-2
-1
-1
-NIL
-HORIZONTAL
-
-SLIDER
-8
-202
-216
-235
-المقام (den)
-den
-1
-5
-1
-1
-1
-NIL
-HORIZONTAL
-
-SLIDER
-8
-240
-216
-273
-الأسّ (exponent)
-exponent
--5
-6
+screen-title
 3
 1
-1
-NIL
-HORIZONTAL
-
-SLIDER
-8
-278
-216
-311
-الأسّ الأول m (للقواعد)
-m-exp
-0
-4
-2
-1
-1
-NIL
-HORIZONTAL
-
-SLIDER
-8
-316
-216
-349
-الأسّ الثاني n (للقواعد)
-n-exp
-0
-4
-3
-1
-1
-NIL
-HORIZONTAL
-
-SLIDER
-8
-354
-216
-387
-زمن الجيل بالثواني
-gen-delay
-0.1
-2
-0.6
-0.1
-1
-NIL
-HORIZONTAL
-
-SWITCH
-8
-394
-216
-427
-المؤثرات الحركية
-show-effects?
-0
-1
--1000
-
-SWITCH
-8
-432
-216
-465
-مقياس لوغاريتمي (السباق)
-log-scale?
-0
-1
--1000
-
-TEXTBOX
-8
-472
-216
-490
-● أزرق = الناتج موجب
-11
-105.0
-1
-
-TEXTBOX
-8
-490
-216
-508
-● أحمر = الناتج سالب
-11
-15.0
-1
-
-TEXTBOX
-8
-508
-216
-526
-● ذهبي = مولود جديد
-11
-45.0
-1
-
-TEXTBOX
-8
-526
-216
-544
-● رمادي باهت = محذوف
-11
-5.0
-1
-
-TEXTBOX
-8
-548
-216
-612
-k = عدد العملاء الحقيقيين الذين تمثّلهم كل نقطة. نرسم 1500 نقطة كحد أقصى؛ إذا زاد العدد نكبّر k (انظر الدائرة في أسفل يسار الشاشة).
-9
-5.0
-1
+17
 
 MONITOR
-224
-4
-737
-46
+8
+44
+665
+86
 NIL
 expr-big
 3
 1
-22
+26
 
 MONITOR
-224
-48
-737
-70
+8
+88
+665
+108
 NIL
 expr-line
 3
@@ -1247,386 +1532,249 @@ expr-line
 12
 
 MONITOR
-224
-484
-737
-519
+8
+522
+665
+556
 NIL
 cap-a
 3
 1
-15
+16
 
 MONITOR
-224
-522
-737
-554
+8
+560
+665
+588
 NIL
 cap-b
 3
 1
 12
 
-MONITOR
-224
-560
-390
-606
-✓ الصحيح: aⁿ
-right-text
-3
-1
-15
-
-MONITOR
-395
-560
-561
-606
-✗ خطأ: a × n
-wrong-times
-3
-1
-15
-
-MONITOR
-566
-560
-737
-606
-✗ خطأ: nᵃ
-wrong-pow
-3
-1
-15
-
-PLOT
-746
+TEXTBOX
+674
 4
-1030
-176
-نمو القيمة
-الجيل
-log10 للقيمة
-0.0
-10.0
-0.0
-5.0
-true
-true
-"" ""
-PENS
-"أسّي aⁿ" 1.0 0 -13345367 true "" ""
-"خطي a×n" 1.0 0 -10899396 true "" ""
-"تربيعي n²" 1.0 0 -955883 true "" ""
-
-PLOT
-746
-182
-1030
-350
-قارن: الصحيح والأخطاء
-الأعمدة
-القيمة
-0.0
-3.0
-0.0
-10.0
-false
-true
-"" ""
-PENS
-"✓ aⁿ" 1.0 1 -10899396 true "" ""
-"✗ a×n" 1.0 1 -2674135 true "" ""
-"✗ nᵃ" 1.0 1 -955883 true "" ""
-
-MONITOR
-746
-356
-886
-401
-الجيل
-gen
-0
+840
+36
+مختبر الأسس
+18
+105.0
 1
-14
-
-MONITOR
-892
-356
-1030
-401
-نقاط مرسومة
-count dots
-0
-1
-14
-
-MONITOR
-746
-407
-886
-452
-k (عميل لكل نقطة)
-k
-2
-1
-14
-
-MONITOR
-892
-407
-1030
-452
-العدد الحقيقي الملوّن
-colored-text
-0
-1
-14
 
 TEXTBOX
-746
-458
-1030
-476
-أمثلة جاهزة من الكتاب:
+674
+36
+840
+70
+رحلة بصرية حيّة في خمس شاشات — كل عنصر يؤدي وظيفته باستمرار
+9
+5.0
+1
+
+BUTTON
+674
+112
+754
+148
+◀ السابق
+go-prev
+NIL
+1
+T
+OBSERVER
+NIL
+NIL
+NIL
+NIL
+1
+
+BUTTON
+760
+112
+840
+148
+التالي ▶
+go-next
+NIL
+1
+T
+OBSERVER
+NIL
+NIL
+NIL
+NIL
+1
+
+BUTTON
+674
+154
+840
+190
+▶ تشغيل المشهد
+replay-screen
+NIL
+1
+T
+OBSERVER
+NIL
+NIL
+NIL
+NIL
+1
+
+BUTTON
+674
+196
+840
+232
+⏵ العرض الكامل
+tour-go
+T
+1
+T
+OBSERVER
+NIL
+NIL
+NIL
+NIL
+1
+
+BUTTON
+674
+238
+840
+270
+♥ نبض الحياة
+keep-alive
+T
+1
+T
+OBSERVER
+NIL
+NIL
+NIL
+NIL
+1
+
+CHOOSER
+674
+280
+840
+325
+السيناريو
+scenario
+"2⁵" "(2/5)²" "(−3)⁴" "(−2)⁵" "5⁰" "3⁻²" "(−2)⁻³" "(3/2)³" "(1/2)⁴" "(−1)⁷" "6⁶  (تكبير)"
+0
+
+CHOOSER
+674
+332
+840
+377
+السرعة
+speed
+"هادئ" "عادي" "سريع"
+1
+
+SWITCH
+674
+384
+840
+417
+المؤثرات الحركية
+show-effects?
+0
+1
+-1000
+
+TEXTBOX
+674
+430
+840
+448
+● أزرق = الناتج موجب
 11
-0.0
+105.0
 1
 
-BUTTON
-746
-480
-838
-510
-2^5
-set mode m-fission set num 2 set den 1 set exponent 5 setup
-NIL
-1
-T
-OBSERVER
-NIL
-NIL
-NIL
-NIL
+TEXTBOX
+674
+448
+840
+466
+● أحمر = الناتج سالب
+11
+15.0
 1
 
-BUTTON
-842
-480
-934
-510
-(2/5)^2
-set mode m-fission set num 2 set den 5 set exponent 2 setup
-NIL
-1
-T
-OBSERVER
-NIL
-NIL
-NIL
-NIL
+TEXTBOX
+674
+466
+840
+484
+● ذهبي = مولود جديد
+11
+45.0
 1
 
-BUTTON
-938
-480
-1030
-510
-(-3)^4
-set mode m-fission set num -3 set den 1 set exponent 4 setup
-NIL
-1
-T
-OBSERVER
-NIL
-NIL
-NIL
-NIL
+TEXTBOX
+674
+484
+840
+502
+● رمادي = محذوف
+11
+5.0
 1
 
-BUTTON
-746
-514
-838
-544
-(-2)^5
-set mode m-fission set num -2 set den 1 set exponent 5 setup
-NIL
-1
-T
-OBSERVER
-NIL
-NIL
-NIL
-NIL
-1
-
-BUTTON
-842
-514
-934
-544
-5^0
-set mode m-fission set num 5 set den 1 set exponent 0 setup
-NIL
-1
-T
-OBSERVER
-NIL
-NIL
-NIL
-NIL
-1
-
-BUTTON
-938
-514
-1030
-544
-3^-2
-set mode m-fission set num 3 set den 1 set exponent -2 setup
-NIL
-1
-T
-OBSERVER
-NIL
-NIL
-NIL
-NIL
-1
-
-BUTTON
-746
-548
-838
-578
-(-2)^-3
-set mode m-fission set num -2 set den 1 set exponent -3 setup
-NIL
-1
-T
-OBSERVER
-NIL
-NIL
-NIL
-NIL
-1
-
-BUTTON
-842
-548
-934
-578
-(3/2)^3
-set mode m-fission set num 3 set den 2 set exponent 3 setup
-NIL
-1
-T
-OBSERVER
-NIL
-NIL
-NIL
-NIL
-1
-
-BUTTON
-938
-548
-1030
-578
-2^2 x 2^3
-set mode m-rules set num 2 set den 1 set m-exp 2 set n-exp 3 setup
-NIL
-1
-T
-OBSERVER
-NIL
-NIL
-NIL
-NIL
-1
-
-BUTTON
-746
-582
-838
-612
-(-2)^2 x (-2)^3
-set mode m-rules set num -2 set den 1 set m-exp 2 set n-exp 3 setup
-NIL
-1
-T
-OBSERVER
-NIL
-NIL
-NIL
-NIL
-1
-
-BUTTON
-842
-582
-934
-612
-6^6 تكبير
-set mode m-fission set num 6 set den 1 set exponent 6 setup
-NIL
-1
-T
-OBSERVER
-NIL
-NIL
-NIL
-NIL
-1
-
-BUTTON
-938
-582
-1030
-612
-سباق 2^6
-set mode m-race set num 2 set den 1 set exponent 6 setup
-NIL
-1
-T
-OBSERVER
-NIL
-NIL
-NIL
-NIL
+TEXTBOX
+674
+512
+840
+575
+k = عدد العملاء الحقيقيين الذين تمثّلهم كل نقطة. نرسم 1500 نقطة كحد أقصى. اضغط «نبض الحياة» ليبقى العالم حيّاً بعد انتهاء المشهد.
+9
+5.0
 1
 @#$#@#$#@
-## ما هذا؟ / WHAT IS IT?
+## مختبر الأسس v4 — شاشات حيّة
 
-مختبر الأسس: نموذج يشرح القوى الصحيحة لعدد نسبي aⁿ (الصف الثامن – الجبر، الوحدة 2).
+**الفكرة المركزية:** aⁿ تعني ضرب القاعدة a في نفسها n مرة (وليس a × n).
+الأس السالب = المقلوب، الأس صفر = 1، و aᵐ × aⁿ = aᵐ⁺ⁿ.
 
-**الفكرة:** aⁿ تعني أن نضرب القاعدة a في نفسها n مرة، وليس a × n.
+## الشاشات الخمس وما يفعله كل عنصر
 
-## الأوضاع الثلاثة
+0. **الافتتاح**  
+   النجوم تتلألأ وتتحرك ببطء، الحلبة تتنفس، والنقاط تدور في حركة سينمائية في النهاية. الفكرة تُروى بالحركة نفسها.
 
-1. **انشطار وتلاشي**: الأس الموجب = كل عميل ينقسم إلى |a| عملاء في كل جيل. الأس السالب = الحشد يتقلّص ويبقى المقلوب (النقاط الرمادية المحذوفة تتلاشى والملوّنة هي الباقية).
-2. **سباق النمو**: ثلاثة عدّائين: أسّي aⁿ، خطي a×n، تربيعي n².
-3. **مختبر القواعد**: المرحلة 1 تبني aᵐ، والمرحلة 2 تكمل إلى aᵐ⁺ⁿ، فنرى أن aᵐ × aⁿ = aᵐ⁺ⁿ. النقاط ذات الإطار الذهبي هي القوة الأولى، وفي النهاية تتجمّع كل واحدة مع أبنائها في مجموعة: aᵐ مجموعة × aⁿ نقطة = aᵐ⁺ⁿ.
+1. **الاستكشاف**  
+   بعد انتهاء الأجيال تبقى النقاط على قيد الحياة: تنفّس لطيف ومدار صغير حول موقعها. سلّم الأجيال وشارة الإشارة يتذبذبان برفق. الحلبة والنجوم لا تتوقفان أبداً.
 
-## الألوان
-أزرق = ناتج موجب، أحمر = ناتج سالب، ذهبي = مولود جديد، رمادي باهت = محذوف.
+2. **المقارنة**  
+   العدّاؤون يرتفعون وينخفضون قليلاً بعد انتهاء السباق، المسارات والنجوم تبقى حيّة، ثم الأعمدة تنمو بحركة سلسة وتظهر علامات ✓ و ✗ مع ألعاب نارية خفيفة.
 
-## التكبير k
-نرسم 1500 نقطة كحد أقصى. إذا كان العدد الحقيقي أكبر، فكل نقطة تمثّل k عميلاً حقيقياً (الدائرة الصغيرة أسفل يسار الشاشة).
+3. **مختبر القواعد**  
+   نفس حياة الحشد بعد الانتهاء، بالإضافة إلى تجمّع العائلات في النهاية. كل عنصر (الإطار الذهبي، الحلقات، النقاط) يستمر في حركته الدقيقة.
 
-## كيف تستخدمه / HOW TO USE
-اختر الوضع، اضبط البسط num والمقام den (القاعدة = num/den) والأسّ، ثم اضغط تهيئة ثم تشغيل (أو خطوة). الأزرار الجاهزة تحمّل أمثلة الكتاب.
-القيمتان الخاطئتان (a×n و nᵃ) تظهران بجانب الصحيحة في الأسفل وفي المخطط العمودي.
-إذا كان الجهاز بطيئاً أوقف «المؤثرات الحركية».
+4. **الخلاصة**  
+   بطاقات المعادلات تظهر تباعاً مع حلقات وألعاب نارية متكررة، والنجوم والحركة الخلفية لا تنقطع.
 
-## ملاحظة
-إذا ظهرت مربعات بدل الأسس العلوية (²³) غيّر use-sup? إلى false في إجراء setup.
+## التحكم النظيف
+- السابق / التالي  
+- تشغيل المشهد  
+- العرض الكامل (رحلة تلقائية)  
+- نبض الحياة (forever يحافظ على الحركة بعد انتهاء المشهد)  
+- السيناريو · السرعة · المؤثرات
 
-## CREDITS
-Powers Lab Pro v2 – NetLogo 6.4.
+## قيم مخصّصة
+من نافذة الأوامر:  
+`play-custom 3 2 4`  
+لتشغيل الاستكشاف بالقاعدة 3/2 والأس 4.
+
+## ملاحظة تقنية
+إذا ظهرت مربعات بدل الأسس العلوية غيّر `use-sup?` إلى `false` في إجراء `init`.
 @#$#@#$#@
 default
 true
@@ -1658,6 +1806,17 @@ false
 0
 Circle -7500403 false true 0 0 300
 Circle -7500403 false true 12 12 276
+
+x
+false
+0
+Polygon -7500403 true true 270 75 225 30 30 225 75 270
+Polygon -7500403 true true 30 75 75 30 270 225 225 270
+
+check
+false
+0
+Polygon -7500403 true true 30 165 75 120 120 165 225 45 270 90 120 255
 @#$#@#$#@
 NetLogo 6.4.0
 @#$#@#$#@
